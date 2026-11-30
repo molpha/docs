@@ -29,7 +29,7 @@ if (ageSeconds < 0 || ageSeconds > 60) throw new Error(`stale feed: ${ageSeconds
 // feed.value is the 32 signed bytes; decode with the source's encoding
 ```
 
-`submitter` defaults to the SDK's wallet. To compute the address yourself, use `feedPda(deriveSourceId(apiConfig), signaturesRequired, submitter, MOLPHA_PROGRAM_ID)` from `@molpha/sdk` and fetch it with Anchor and `MOLPHA_IDL`.
+`submitter` defaults to the SDK's wallet. To compute the address yourself, use `feedPda(deriveSourceId(source), signaturesRequired, submitter, MOLPHA_PROGRAM_ID)` from `@molpha/sdk` and fetch it with Anchor and `MOLPHA_IDL`.
 
 ### From your program
 

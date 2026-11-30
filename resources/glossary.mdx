@@ -5,7 +5,8 @@ description: "Definitions of Molpha terms."
 
 | Term | Meaning |
 |---|---|
-| **Source** | An API definition, identified by `sourceId` = `keccak256` of its canonical API config JSON. The source ID does not include an owner or a quorum. |
+| **Source** | A definition of one value (inputs to read, how to decode and combine them, how to encode the result), identified by `sourceId` = `keccak256` of its canonical JSON. The source ID does not include an owner or a quorum. |
+| **Chain input** | A source input of kind `evm`, `starknet` or `svm` that reads chain state. It names a chain by CAIP-2 id, never an endpoint; EVM and Starknet reads are pinned to a block derived from the round's timestamp. See [Chain data sources](/concepts/chains). |
 | **Feed** | The Solana `Feed` account: the latest verified value one submitter wrote for a source at one quorum. |
 | **Solana `Feed` account** | Account holding the latest verified value; PDA `["molpha_feed", source_id, [signatures_required], submitter]`. Created lazily by the first `submit_attestation` from that submitter. |
 | **Round** | One coordination event: one fetch, one signing session, one aggregate signature. |

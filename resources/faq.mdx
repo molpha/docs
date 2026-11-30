@@ -33,6 +33,9 @@ The signed message contains no `chainId`, and every verifier (Solidity, Cairo, t
 **Does the verifier protect me from stale or replayed data?**
 Partly. The Solana program's `submit_attestation` enforces a freshness window and only accepts a strictly newer `timestamp` per feed. The EVM and Starknet `verify(attestation, maxAge)` reject an attestation older than `maxAge` seconds when you pass a non-zero value, and a registry version is accepted only until shortly after its successor activates. No verifier tracks consumed attestations: add replay protection in your own contract where it matters. See [Solana](/verifiers/solana), [EVM](/verifiers/evm) and [Starknet](/verifiers/starknet).
 
+**Can a source read on-chain data?**
+Yes. A source can read EVM and Starknet contract state and Solana accounts, alongside HTTP APIs. The nodes read a block derived from the round's time, so a value that changes on-chain can still be signed in exact mode. See [Chain data sources](/concepts/chains) for the supported chains and finality rules.
+
 **Is Molpha Chainlink (AggregatorV3) compatible?**
 No, by design. Consumers call `verify()` directly with a self-contained attestation. There is no aggregator product.
 

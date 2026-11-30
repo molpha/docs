@@ -29,7 +29,7 @@ Molpha currently runs on Solana devnet with verifiers on EVM and Starknet testne
 
 ```mermaid
 flowchart LR
-    App["Your app, backend or agent"] -->|"apiConfig + quorum"| GW["Molpha gateway"]
+    App["Your app, backend or agent"] -->|"source + quorum"| GW["Molpha gateway"]
     GW -->|"dispatch round"| Nodes["Selected nodes<br/>fetch · agree · sign"]
     Nodes -->|"one aggregate signature"| GW
     GW -->|"attestation"| App

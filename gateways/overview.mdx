@@ -30,11 +30,12 @@ Most integrations use the gateway through the [SDK](/sdk/gateway-api) or [MCP](/
 
 ## Requests
 
-A round request names a source by its `apiConfig`, a quorum (`signaturesRequired`) and the current `registryVersion`. You never send a `sourceId` or a timestamp:
+A round request names a source by its `source` document, a quorum (`signaturesRequired`) and the current `registryVersion`. You never send a timestamp, and a `sourceId` is optional (a cross-check):
 
-- The gateway, SDK and nodes each derive the `sourceId` from the `apiConfig`. See [Source ID](/concepts/feeds#source-id).
+- The gateway, SDK and nodes each derive the `sourceId` from the `source`; the gateway answers `400` if a `sourceId` you send differs from its own. See [Source ID](/concepts/feeds#source-id).
 - The gateway stamps the round on a 100 ms grid after admitting it. See [Round timing](/concepts/attestations#round-timing).
 - `registryVersion` must equal the current on-chain version; a stale one gets `400`.
+- A source that reads a chain is accepted only for a chain this gateway has enabled and only with a `finality` and `lagMs` inside that chain's bounds; anything else gets `400` naming the field. See [Chain data sources](/concepts/chains).
 
 ## Authentication
 

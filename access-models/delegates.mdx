@@ -44,7 +44,7 @@ Create with `add_delegate` and remove with `remove_delegate`, which closes the a
 
 Where the gateway enables sign-in sessions ([`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`), the agent can request a [sign-in challenge](/gateways/api/session-challenge) that names its owner, sign it, exchange it at [`POST /v1/session`](/gateways/api/session-create), and send the bearer token instead of `RequestAuth`. Delegate access is still checked against chain state on every round.
 
-The `sourceId` is the canonical API-config hash only. Owner and delegate requests for the same `apiConfig` share it. The consumer key is part of the gateway's replay identity, not of the source.
+The `sourceId` is the hash of the canonical source only. Owner and delegate requests for the same `source` share it. The consumer key is part of the gateway's replay identity, not of the source.
 
 ## Controls
 

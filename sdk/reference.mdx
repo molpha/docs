@@ -152,11 +152,11 @@ Updates many feeds. Reads the registry once, bounds concurrency adaptively (halv
 | `spreadMs` | `0` | Spread request starts over this window by a hash of the `sourceId`. |
 | `submit` | `true` | Submit each attestation to Solana. |
 | `submitConcurrency` | `8` | Solana submits in flight. |
-| `request` | none | `RequestSignedDataOptions` applied to every feed, except `apiConfig`, `signaturesRequired` and `context`. |
+| `request` | none | `RequestSignedDataOptions` applied to every feed, except `source`, `signaturesRequired` and `context`. |
 | `onResult` | none | Called as each feed finishes. |
 | `signal` | none | `AbortSignal`; stops starting new feeds. |
 
-`BulkFeed` is `{ apiConfig, signaturesRequired, label? }`. `BulkResult` has `index`, `label?`, `ok` (round succeeded), `attestation?`, `signature?`, `feedAddress?`, `error?` and `submitError?`; `attestation` is kept when only the submit failed. Also exported: `AdaptiveLimiter` and `spreadOffsetMs(sourceIdHex, spreadMs)`.
+`BulkFeed` is `{ source, signaturesRequired, label? }`. `BulkResult` has `index`, `label?`, `ok` (round succeeded), `attestation?`, `signature?`, `feedAddress?`, `error?` and `submitError?`; `attestation` is kept when only the submit failed. Also exported: `AdaptiveLimiter` and `spreadOffsetMs(sourceIdHex, spreadMs)`.
 
 ## Request and result types
 
@@ -164,7 +164,7 @@ Updates many feeds. Reads the registry once, bounds concurrency adaptively (halv
 
 ```ts
 interface RequestSignedDataOptions {
-  apiConfig: APIConfig;            // determines sourceId; pass the same config every time
+  source: ParsedSource | string | object; // determines sourceId; pass the same source every time
   signaturesRequired: number;      // u8; tolerance mode requires >= 3
   subscriptionOwner?: string;      // base58; MolphaSDK default: wallet public key
   consumerAuthority?: string;      // base58; default: subscriptionOwner
@@ -182,28 +182,33 @@ interface RequestSignedDataOptions {
 
 Behaviour of each option is described in [`requestSignedData`](/sdk/gateway-api#requestsigneddata).
 
-### `APIConfig`
+### Sources
+
+A source is one JSON document (see [Sources and feeds](/concepts/feeds#source)). `requestSignedData` takes a `ParsedSource`, or any source document (JSON text or an object) and parses it for you; a document that breaks a rule throws `SourceError` before any request is made, naming the path and the rule.
 
 ```ts
-interface APIConfig {
-  url: string;
-  method?: "GET" | "POST" | "PUT"; // canonical default "GET"
-  headers?: Record<string, string>; // canonical default {}, keys sorted
-  responseParser: string;
-  valueTransform?: string;          // canonical default ""
-  aggregation?: AggregationConfig;  // omit for exact mode
-}
-
-interface AggregationConfig {
-  mode: "tolerance";
-  rule: "median";
-  maxDeviationBps: number;          // u32, deviation from the lower median
-  maxAgeMs: number;                 // positive integer, max observation age
-  numeric: NumericConfig;           // { type: "int256"; decimals: number } (0..255)
+interface SourceInput {
+  inputs: Record<string, Input>;     // 1..4 named inputs: http, evm, starknet, svm
+  transform: Expr;                   // JSON expression over "<input>.<field>" refs
+  assert?: Expr[];                   // up to 8; a false one means no node signs
+  output: { type: "int256" | "uint256" | "bool" | "bytes32" | "string32" | "keccak256"; decimals?: number | null };
+  aggregation?: { maxDeviationBps: number; maxAgeMs: number } | null; // omit or null for exact mode
 }
 ```
 
-Without `aggregation`, every signer must fetch the identical value. With it, the selected nodes exchange signed observations, drop stale ones and outliers beyond `maxDeviationBps`, and sign the lower median of `signaturesRequired` surviving values as an `int256` scaled by `10^decimals`. `aggregation` is part of the `sourceId` and needs `signaturesRequired >= 3` (`MIN_TOLERANCE_SIGNATURES`). `mode: "exact"` is rejected with `AggregationConfigError`.
+`defineSource(input)` fills the defaults of this short form and returns the validated `ParsedSource` (`doc`, `canonical`, `bytes`, `id`, `idHex`). A source on the wire has every key present and every number a string; the builders and `defineSource` accept JS numbers and bigints and convert them.
+
+| Export | Purpose |
+|---|---|
+| `jsonPriceSource({ url, path, decimals, valueIs?, headers?, tolerance? })` | The common case: `GET` a URL, read a JSON number (or numeric string with `valueIs: "string"`) at `path`, scale it to `decimals` and sign it as an `int256`. `tolerance: { maxDeviationBps, maxAgeMs }` selects median mode. |
+| `defineSource(input)` | Any source, from the short form above. |
+| `sx.*` | Builders for the pieces. Inputs: `httpInput`, `evmCall`, `evmStorage`, `evmBalance`, `starknetCall`, `svmAccount`, `svmTokenSupply`. Decoders: `jsonDecode`, `csvDecode`, `xmlDecode`, `textDecode`, `abiDecode`, `feltsDecode`, `layoutDecode`, `rawDecode`. Expressions: `ref`, `cst`, `strLit`, `bytesLit`, `boolLit`, `num`, `int`, `str`, `hexBytes`, `add`, `sub`, `mul`, `div`, `rescale`, `shift`, `min`, `max`, `neg`, `abs`, `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `iff`, `coalesce`, `keccak256`, `concat`, `slice`, `lower`, `upper`. |
+| `parseSource(doc)` | Validate a full-form document without filling defaults. |
+| `lintSource(source, { ownerOf? })` | Findings for an exact-mode source that reads an account which changes every slot (an AMM pool, an order book). A warning for every `svm` account read; with `ownerOf` (an RPC owner lookup) an error for a known per-slot-write program. |
+| `formatValue(valuePacked, output)` | Render a signed word for people according to the output type. |
+| `verifyPreimage(valuePacked, preimageHex)` | `true` when `keccak256(preimage)` equals the signed value. |
+
+Without `aggregation`, every signer must produce the identical 32 bytes. With it, the selected nodes exchange signed observations, drop stale ones and outliers beyond `maxDeviationBps`, and sign the lower median of `signaturesRequired` surviving values as an `int256` scaled by `10^output.decimals`. `aggregation` is part of the `sourceId`, needs an `int256` output, and needs `signaturesRequired >= 3` (`MIN_TOLERANCE_SIGNATURES`; `assertToleranceQuorum` throws otherwise).
 
 ### `RoundContext`
 
@@ -226,8 +231,9 @@ A completed round. `payload` and `signature` are signed; `value` and `fresh` are
 interface Attestation {
   payload: AttestationPayload;
   signature: SchnorrSignature;
-  value: string;   // human-readable value, not signed; for tolerance mode, payload.value at numeric.decimals
+  value: string;   // payload.value rendered by the source's output type (a scaled integer, a bool, text); not signed
   fresh: boolean;  // true for live rounds
+  valuePreimage?: string; // keccak256 outputs only: the bytes that were hashed to payload.value, hex
 }
 
 interface AttestationPayload {
@@ -274,11 +280,10 @@ The values are the on-chain plan ordinals (`PlanId`). `planVariant(planId)` and 
 
 | Function | Returns |
 |---|---|
-| `canonicalizeAPIConfig(apiConfig)` | The canonical config that is hashed and posted. Throws `AggregationConfigError` on an invalid `aggregation`. |
-| `deriveSourceId(apiConfig)` | `Uint8Array`, `keccak256(JSON.stringify(canonicalizeAPIConfig(apiConfig)))`. |
-| `deriveSourceIdString(apiConfig)` | The same as 64 hex characters. |
-| `canonicalizeAggregation(aggregation)` | Validated `aggregation` in canonical key order, or `undefined`. |
-| `assertAggregationQuorum(aggregation, signaturesRequired)` | Throws `AggregationConfigError` when tolerance mode has fewer than 3 signers. |
+| `canonicalize(source)` | The canonical text that is hashed and posted (sorted keys, no whitespace, numbers as strings). Throws `SourceError` on an invalid source. |
+| `deriveSourceId(source)` | `Uint8Array`, `keccak256` of the canonical bytes. |
+| `deriveSourceIdHex(source)` | The same as `0x`-prefixed hex. |
+| `checkChains(source, list?, allow?)` | Check a source's chain inputs against the built-in chain list (`CHAIN_LIST`): known chains, finality modes, and the `lagMs` and `maxAgeMs` bounds. The list and the rules are in [Chain data sources](/concepts/chains). |
 
 The owner and `signaturesRequired` are not part of the `sourceId`; see [feeds](/concepts/feeds).
 
@@ -370,7 +375,7 @@ Types and functions behind [`sourcePayment`](/sdk/gateway-api#paywalled-api-sour
 | `EvmSigner` | `{ address: string; signDigest(digest): Promise<Uint8Array> }` |
 | `createEvmSignerFromPrivateKey(key)` | `EvmSigner` from a secp256k1 private key. The key stays in your process. |
 | `evmAddressFromPrivateKey(key)`, `toChecksumAddress(address)` | Address helpers. |
-| `probeSource(apiConfig, opts?)` | Read a source's own 402 terms, or `null` if it is not paywalled. |
+| `probeSource(source, opts?)` | Read a source's own 402 terms, or `null` if it is not paywalled. |
 | `validateSuppliedTerms(terms, resource, assetDomain?)` | Validate caller-supplied terms. |
 | `signSourcePayments(terms, signer, count)` | Sign `count` EIP-3009 authorizations. |
 | `eligibleSetSize(signaturesRequired, { nodeCount, redundancyBuffer })` | Number of authorizations a round needs. |
@@ -429,6 +434,6 @@ Byte utilities are exported too: `bytesToHex`, `bytesToHex0x`, `hexToBytes`, `by
 | `SubmitFailedError` | `requestAndSubmit` got an attestation but the Solana submit failed. | `result: Attestation`, `cause` |
 | `UpstreamPaymentRequiredError` | The API source is paywalled and there is no `sourcePayment`, or the source refused the payment. | `quote: UpstreamQuote` |
 | `BatchTooLargeError` (a `RangeError`) | `submitAttestations` got more than fits in one transaction. Nothing was sent. | `fits` (how many fit, oldest first), `size`, `limit`, `count` |
-| `AggregationConfigError` | `apiConfig.aggregation` is invalid, or tolerance mode has fewer than 3 signers. | none |
+| `SourceError` | A source breaks a rule of the format: an unknown or missing key, a number where a string is required, a limit, a chain-list bound. Thrown before any request. | `path`, `errorClass` |
 
 Which HTTP statuses are retried is in [retries and errors](/sdk/gateway-api#retries-and-errors).
