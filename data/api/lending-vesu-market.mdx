@@ -1,0 +1,21 @@
+---
+title: "Vesu market totals and rates"
+sidebarTitle: "Vesu market totals and rates"
+openapi: "data-openapi.json GET /v1/data/lending/vesu/market"
+---
+
+Template `lending.vesu.market@1` · Lending · totals and utilization · reads Starknet
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/vesu/market` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/vesu/market/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/vesu/market/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/vesu/market/source?asset=0x033068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb&chain=starknet&pool=prime"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/vesu/market?asset=0x033068f6539f8e6e6b131e6b2b814e6c34a5224bc66947c47dab9dfee93b35fb&chain=starknet&pool=prime"
+```

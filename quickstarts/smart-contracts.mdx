@@ -5,37 +5,69 @@ description: "Consume a Molpha attestation from a contract on EVM, Starknet or S
 icon: "file-contract"
 ---
 
-Your contract receives an **attestation** (a signed payload plus one aggregate signature) and checks it on-chain. You don't run a node, trust a relayer, or deploy a feed contract per chain. The same attestation works on every chain below.
+Your contract receives an **attestation** (a signed payload plus one aggregate signature) and checks it on-chain. You don't run a node, trust a relayer, or deploy a feed contract per chain: the same attestation verifies on every chain below.
+
+| Chain | Verifier |
+| --- | --- |
+| Sepolia (11155111), Arbitrum Sepolia (421614), Base Sepolia (84532), Avalanche Fuji (43113), BNB Smart Chain testnet (97) | `0xae75409cb23EB85023d23A7AE37B322e53B9d485`, the same address on each |
+| Starknet Sepolia | `0x0134f5bf69aac953b62b3589f87f771c723f310c3c367af7cf1c86b048b764b4` |
+| Solana devnet | Molpha program `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` (`submit_attestation` and `Feed` accounts) |
+
+The EVM and Starknet verifiers mirror registry version 5 of the Solana program, with the same node slots. Older verifier addresses are deprecated: see [Deployments](/verifiers/deployments).
 
 <Tabs>
   <Tab title="EVM">
-    Install the interface with Foundry:
+    Install the interface and consumer library with Foundry, pinned to the commit that records the deployed verifier:
 
     ```sh
-    forge install molpha/evm-verifier@chivchyn
+    forge install molpha/evm-verifier@b92daa63b832c52ba1d040ee93c61ea10e4dd0d1
     echo "@molpha/evm-verifier/=lib/evm-verifier/src/" >> remappings.txt
     ```
 
     Call `verify` and apply your own policy:
 
     ```solidity
+    // SPDX-License-Identifier: MIT
+    pragma solidity >=0.8.4 <0.9.0;
+
     import {IVerifier} from "@molpha/evm-verifier/interfaces/IVerifier.sol";
 
-    error NotVerified(uint8 code);
+    contract Settle {
+        IVerifier constant VERIFIER = IVerifier(0xae75409cb23EB85023d23A7AE37B322e53B9d485);
+        bytes32 public immutable EXPECTED_SOURCE_ID;
+        uint8 constant MIN_SIGNATURES = 3;
+        uint64 public lastTimestamp;
+        int256 public lastValue; // scaled by 10**decimals of the source's output
 
-    function settle(IVerifier.Attestation calldata att) external {
-        (bool ok, uint8 code) = VERIFIER.verify(att, 60); // maxAge in seconds
-        if (!ok) revert NotVerified(code);
-        require(att.payload.sourceId == EXPECTED_SOURCE_ID, "wrong source");
-        require(att.payload.signaturesRequired >= MIN_SIGNATURES, "threshold too low");
-        // guard replay, then decode att.payload.value
+        error NotVerified(uint8 code);
+
+        constructor(bytes32 sourceId) {
+            EXPECTED_SOURCE_ID = sourceId;
+        }
+
+        function settle(IVerifier.Attestation calldata att) external {
+            (bool ok, uint8 code) = VERIFIER.verify(att, 60); // maxAge in seconds
+            if (!ok) revert NotVerified(code);
+            require(att.payload.sourceId == EXPECTED_SOURCE_ID, "wrong source");
+            require(att.payload.signaturesRequired >= MIN_SIGNATURES, "threshold too low");
+            require(att.payload.timestamp > lastTimestamp, "not newer"); // unix ms
+            lastTimestamp = att.payload.timestamp;
+            lastValue = int256(uint256(att.payload.value)); // an int256 output
+        }
     }
     ```
 
-    `verify` returns `(false, code)` instead of reverting, so always check `ok`. Full guide, consumer library and result codes: [Verify on EVM](/verifiers/evm).
+    `verify` returns `(false, code)` instead of reverting, so always check `ok`. The library `MolphaLib` packages these checks. Full guide and result codes: [Verify on EVM](/verifiers/evm).
   </Tab>
 
   <Tab title="Starknet">
+    Add the verifier package as a Scarb dependency:
+
+    ```toml Scarb.toml
+    [dependencies]
+    verifier = { git = "https://github.com/molpha/starknet-verifier.git", rev = "2fd38d60e373168eceee60aac3d54be28410408c" }
+    ```
+
     Call the Cairo verifier through its dispatcher:
 
     ```cairo
@@ -57,7 +89,7 @@ Your contract receives an **attestation** (a signed payload plus one aggregate s
     #[account(
         seeds = [b"molpha_feed", source_id.as_ref(), &[signatures_required], submitter.as_ref()],
         bump,
-        seeds::program = MOLPHA_PROGRAM_ID,
+        seeds::program = MOLPHA_PROGRAM_ID, // MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB
     )]
     pub molpha_feed: AccountInfo<'info>,
     ```
@@ -68,24 +100,42 @@ Your contract receives an **attestation** (a signed payload plus one aggregate s
 
 ## Get an attestation to test with
 
-Request one from a backend with the [SDK](/quickstarts/backend) or from an agent with [MCP](/quickstarts/ai-agents). The SDK builds the calldata for you:
+Request one from a backend with the [SDK](/quickstarts/backend) or from an agent with [MCP](/quickstarts/ai-agents). The MCP round tools return ready-made EVM and Starknet calldata with the attestation. With the SDK, build the arguments from the result and call the deployed verifier before writing any contract code:
 
 ```ts
-import { buildEvmVerifierArgs, buildStarknetVerifierArgs } from "@molpha/sdk";
+import { createPublicClient, http } from "viem";
+import { baseSepolia } from "viem/chains";
+import {
+  buildEvmVerifierArgs,
+  MOLPHA_VERIFIER_ABI,
+  MOLPHA_VERIFIER_ADDRESS,
+  parseEvmVerifyResult,
+} from "@molpha/sdk";
 
-const evmArgs = buildEvmVerifierArgs(attestation, { maxAge: 60 });
-const starknetArgs = buildStarknetVerifierArgs(attestation, { maxAge: 60 });
+// `result` is the Attestation from sdk.gateway.requestSignedData(...)
+const client = createPublicClient({ chain: baseSepolia, transport: http() });
+const { attestation, maxAge } = buildEvmVerifierArgs(result, { maxAge: 300 });
+
+const returned = await client.readContract({
+  address: MOLPHA_VERIFIER_ADDRESS,
+  abi: MOLPHA_VERIFIER_ABI,
+  functionName: "verify",
+  args: [attestation, maxAge],
+});
+console.log(parseEvmVerifyResult(returned)); // { success: true, code: 0, reason: "OK" }
 ```
 
-Verifier addresses for each network are on [Deployments](/verifiers/deployments).
+For Starknet, `buildStarknetVerifierArgs(result, { maxAge: 300 })`, `encodeStarknetVerifyCalldata` and `parseStarknetVerifyResult` do the same with any Starknet client; `MOLPHA_VERIFIER_STARKNET_SEPOLIA` is the address. See [Build the arguments off-chain](/verifiers/starknet#build-the-arguments-off-chain).
+
+`maxAge` is in seconds and the attestation's `timestamp` is in milliseconds: the verifier compares `timestamp / 1000` with the block time.
 
 ## Before you ship
 
-Verification proves that enough selected nodes signed this exact payload. Your contract still owns the rest:
+Verification proves that at least `signaturesRequired` live nodes of the named registry version signed this exact payload. Your contract still owns the rest:
 
 - Pin the `sourceId` you expect and require a **minimum** `signaturesRequired`.
 - Enforce freshness: a non-zero `maxAge` on EVM and Starknet, or compare `timestamp / 1000` with the chain clock.
 - Reject replays when an old attestation could be submitted twice.
-- Decode `value` with the source's encoding and bound-check it.
+- Decode `value` with the source's output type and bound-check it. A source with a [policy](/concepts/policies) can sign a declared fallback value; decide how your contract treats it.
 
 The full list is the [consumer checklist](/verifiers/overview#consumer-checklist).

@@ -3,3 +3,16 @@ title: "Get a sign-in challenge"
 sidebarTitle: Session challenge
 openapi: "gateway-openapi.yaml GET /v1/session/challenge"
 ---
+
+Returns the terms of a Sign-In-With-X (SIWX) sign-in for `address` and the exact text its wallet must sign. Sign `data.message` as a UTF-8 message (not a transaction) with `address`, then exchange it at [`POST /v1/session`](/gateways/api/session-create).
+
+<Note>
+The session routes are served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`. On a gateway without sessions they return `404`, and RequestAuth is the only authentication for [`POST /v1/round/execute`](/gateways/api/round-execute).
+</Note>
+
+- `owner` is the subscription owner the session is for. Leave it out when `address` is the owner. A delegate must name its owner.
+- `origin` lets a web app sign in from the browser: it must be one of the `sessionAppOrigins` in `/v1/info` (on devnet, `https://app.molpha.io`). Without it the message names the gateway's own `publicOrigin`.
+
+The message follows the x402 `sign-in-with-x` extension in its Solana (SIWS) form. Its statement names the Gateway PDA, and its resources name the program, the gateway and the subscription owner. It expires `sessionChallengeTtlSeconds` after it was issued (300 on devnet).
+
+This call is unauthenticated: it reads no chain state and stores nothing. Whether `address` has access is decided at sign-in.

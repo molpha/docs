@@ -10,11 +10,52 @@ description: "What shipped in each Molpha release and what comes next. Releases 
 | --- | --- | --- |
 | **Albyn** (A1) | Shipped, June 2026 | End-to-end signing and verification; verifiers on five testnets; first SDK |
 | **Brebeneskul** (A2) | Shipped, July 2026 | Economic layer: USDC subscriptions, delegates, x402 pay-per-request, node deposits and rewards |
-| **Chivchyn** (A3) | **Current**, October 2026 | Source-based attestations, versioned registry, epoch rewards, evidence-based slashing, 100 ms round grid, hosted MCP with wallet sign-in |
-| **Dzembronia** (A4) | Next | Audit readiness: authority and access-control redesign, cross-chain registry synchronization, provider-signed data, subscription credits, monitoring and hardening |
-| Mainnet | After A4 | External audit, then deployment on Solana mainnet, Starknet and an EVM chain. The node set stays permissioned, run by independent operators. |
+| **Chivchyn** (A3) | Shipped, October 2026 | Source-based attestations, versioned registry, epoch rewards, evidence-based slashing, 100 ms round grid, hosted MCP with wallet sign-in |
+| **Dzembronia** (A4) | **Current**, November 2026 | Policy engine, Molpha Data, stable registry slots, provider signers, the round archive and web app, Base Sepolia, monitoring |
+| A5 | Next | Audit readiness: authority and access-control redesign, cross-chain registry synchronization, subscription credits, hardening |
+| Mainnet | After A5 | External audit, then deployment on Solana mainnet, Starknet and an EVM chain. The node set stays permissioned, run by independent operators. |
 
 Future scope and order can change.
+
+## Dzembronia (A4)
+
+A fresh deployment: a new Solana program, new verifier contracts and a new gateway account. Attestations from
+Chivchyn do not verify on Dzembronia contracts; repoint to the addresses below.
+
+**Protocol**
+- Policy engine: a source may combine several inputs under rules (seven combinators, qualification, divergence
+  checks) and declare a fallback value that nodes sign when the policy is inconclusive. The outcome is read from the
+  signed value. Works in exact and tolerance mode. See [Policies](/concepts/policies).
+- Stable registry slots: removing a node leaves a hole and the other nodes keep their signer bit; a new node takes
+  the lowest hole. Verifiers no longer check committee selection: any quorum of live slots verifies.
+- Signing keys live in the registry records. `submit_attestation` and tickets name no node accounts, and a node can
+  rotate its key.
+- Provider signers: a data provider's own key can sign a round as one member of the quorum (signer bit 64 + slot),
+  requested with `requireProvider` and pinned on chain with `verifyProvenance`. No provider is registered on this
+  deployment yet.
+- Source format additions: Solana `accountInfo` reads, the `pow` and `interp` operators, JSON filters with nested
+  keys and up to four `&&` terms, ring-buffer layouts, and an absolute tolerance band (`maxDeviationAbs`). See
+  [Sources](/concepts/sources).
+
+**Data and access**
+- Molpha Data: a catalog of source templates for on-chain and reference data, served by the gateway at `/v1/data`,
+  each template with its own route that returns a signed value. See [Molpha Data](/data/overview).
+- Gateway preview and simulate: evaluate a source, or its policy over inputs you supply, before paying for a round.
+- Round archive at `https://indexer.molpha.io`: every round the gateway ran, with node receipts for policy rounds.
+  See [Round archive](/gateways/archive).
+- Web app at `https://app.molpha.io`: explorer, playground, Molpha Data and a console for plans, usage and delegates.
+
+**Developer tools**
+- `@molpha/sdk` 0.3.0 on npm `latest`: the source format, policy helpers (`analyzeSource`, `fallbackWords`,
+  `readOutcome`, `simulateSource`), the Molpha Data client (`@molpha/sdk/data`) and browser entry points.
+- `@molpha/mcp` 0.2.0: 42 hosted tools, including `analyze_source`, `simulate_source` and the Molpha Data tools.
+- `molpha-verifier` 0.4.0.
+
+**Deployments**: Solana program `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` on devnet; gateway
+`https://gateway.molpha.io`; EVM verifier `0xae75409cb23EB85023d23A7AE37B322e53B9d485` on Ethereum Sepolia,
+Arbitrum Sepolia, Base Sepolia, Avalanche Fuji and BNB Chain testnet; Starknet verifier
+`0x0134f5bf69aac953b62b3589f87f771c723f310c3c367af7cf1c86b048b764b4` on Sepolia. See
+[Deployments](/verifiers/deployments).
 
 ## Chivchyn (A3)
 

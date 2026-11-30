@@ -1,32 +1,43 @@
 ---
 title: "Gateway client"
-description: "Run signing rounds with sdk.gateway: requestSignedData, prepareContext, requestAndSubmit, private and paywalled sources, retries and errors."
+description: "Run signing rounds with sdk.gateway: requestSignedData, prepareContext, requestAndSubmit, simulateSource, private, paywalled and provider-signed sources, retries and errors."
 ---
 
-`sdk.gateway` is a `MolphaGateway`: it signs the request, runs a round on a Molpha gateway and returns an [`Attestation`](/sdk/reference#attestation). This page covers its methods and retry behaviour; for the HTTP API, auth digest and error codes, see [gateways](/gateways/overview).
+`sdk.gateway` is a `MolphaGateway`: it signs the request, runs a round on a Molpha gateway and returns an [`Attestation`](/sdk/reference#attestation). This page covers its methods and retry behaviour; for the HTTP API, the auth digest and the status codes, see [gateways](/gateways/overview).
 
 <Warning>
-The gateway response is unverified. The SDK checks that the response matches what you asked for (`sourceId`, `signaturesRequired`, `aggregation`) but does not check the aggregate signature. Verify the attestation before you act on its value: submit it to Solana, or call the [EVM](/verifiers/evm), [Starknet](/verifiers/starknet) or [Solana](/verifiers/solana) verifier.
+The gateway response is unverified. The SDK checks that the response matches what you asked for (`sourceId`, `signaturesRequired`, every signed field present, and for a `keccak256` output that `valuePreimage` hashes to the signed value), but it does not check the aggregate signature. Verify the attestation before you act on its value: submit it to Solana, or call a [verifier](/verifiers/overview).
 </Warning>
 
 ## Endpoints
 
-The client posts to its endpoints in order and moves to the next one on any retryable failure (see [retries and errors](/sdk/gateway-api#retries-and-errors)). The default is `DEFAULT_GATEWAY_ENDPOINT`, `https://gateway.molpha.io/` (devnet).
+The client posts to its endpoints in order and moves to the next one on any retryable failure (see [retries and errors](#retries-and-errors)). The default is `DEFAULT_GATEWAY_ENDPOINT`: `https://gateway.molpha.io/` in the `latest` release.
 
 ```ts
+import { DEFAULT_GATEWAY_ENDPOINT, MolphaSDK, type MolphaWallet } from "@molpha/sdk";
+import { web3 } from "@anchor-lang/core";
+
+declare const connection: web3.Connection;
+declare const wallet: MolphaWallet;
+
 const sdk = new MolphaSDK({
   connection,
   wallet,
-  endpoints: [DEFAULT_GATEWAY_ENDPOINT, { url: "https://gateway-2.example", gatewayAuthority: "<base58>" }],
+  endpoints: [
+    DEFAULT_GATEWAY_ENDPOINT,
+    { url: "https://gateway-2.example", gatewayAuthority: "<base58 authority>" },
+  ],
 });
 ```
 
-The request signature binds the gateway's on-chain account, so the client needs each gateway's authority key. When you omit `gatewayAuthority`, the client reads it once per endpoint from `GET /v1/info` and throws if the gateway reports a different `programId`.
+The request signature binds the gateway's on-chain account, so the client needs each gateway's authority key. When you omit `gatewayAuthority`, the client reads it once per endpoint from `GET /v1/info` and throws if the gateway reports a different `programId`. The signature is computed again for every endpoint the client tries.
 
 ## `requestSignedData`
 
 ```ts
-import { jsonPriceSource } from "@molpha/sdk";
+import { MolphaSDK, jsonPriceSource } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
 
 const result = await sdk.gateway.requestSignedData({
   source: jsonPriceSource({ url: "https://api.example.com/price", path: "$.price", decimals: 6 }),
@@ -36,27 +47,37 @@ const result = await sdk.gateway.requestSignedData({
 
 For each call the SDK:
 
-1. Parses and validates `source`, canonicalizes it and derives its `sourceId` (see [feeds](/concepts/feeds#source-id)). An invalid source, or tolerance mode with `signaturesRequired < 3`, throws `SourceError` before any request.
-2. Reads the current registry version, redundancy buffer and node count from Solana, unless you pass a [`context`](/sdk/gateway-api#preparecontext).
-3. Signs `RequestAuth` with a fresh `authTimestamp` for each attempt and endpoint, and posts to `POST /v1/round/execute`.
-4. Rejects a response whose `sourceId` or `signaturesRequired` differs from the request, or that lacks a signed field. For a `keccak256` output it also checks that the returned `valuePreimage` hashes to the signed value.
+1. Parses and validates `source`, canonicalizes it and derives its `sourceId` (see [sources](/concepts/sources)). An invalid source, or tolerance mode with `signaturesRequired < 3`, throws before any request.
+2. Reads the current registry version, redundancy buffer, slot count and live slots from Solana, unless you pass a [`context`](#preparecontext).
+3. Signs `RequestAuth` with a fresh `authTimestamp` (unix seconds) for each attempt and endpoint, and posts to `POST /v1/round/execute`.
+4. Rejects a response whose `sourceId` or `signaturesRequired` differs from the request, or that lacks a signed field.
 
-The gateway assigns the round's `timestamp` (unix milliseconds); you never send one. How rounds are timed and shared between callers is described in [round timing](/concepts/attestations#round-timing). All options are listed in [`RequestSignedDataOptions`](/sdk/reference#requestsigneddataoptions). The ones you set most often:
+The gateway assigns the round's `timestamp`, in unix milliseconds on the 100 ms grid; you never send one. Requests for the same source and quorum inside one tick share one round. See [round timing](/concepts/attestations#round-timing).
+
+The result is an [`Attestation`](/sdk/reference#attestation): `payload` and `signature` are signed, `value` is the signed value rendered by the source's output type, and `roundId` identifies the round in the [round archive](/gateways/archive) (`https://indexer.molpha.io`). For a source with a [policy](/concepts/policies), `outcome` is `"conclusive"` or `"fallback"` and `reason` gives the INCONCLUSIVE reason of a fallback. The SDK reads `outcome` from the signed value, as [`readOutcome`](/sdk/reference#policies) does, not from the gateway's unsigned label.
+
+All options are listed in [`RequestSignedDataOptions`](/sdk/reference#requestsigneddataoptions). The ones you set most often:
 
 | Option | Default | Meaning |
 |---|---|---|
 | `subscriptionOwner` | wallet public key | Subscription that pays for the round. |
 | `consumerAuthority` | `subscriptionOwner` | The caller: the owner or one of its [delegates](/access-models/delegates). |
+| `signer` | the wallet's | Signs the RequestAuth digest for this call. |
 | `maxAge` | `60` | Maximum accepted value age, in seconds, sent to the gateway. |
-| `maxRetries` | `6` | Maximum attempts. See [retries and errors](/sdk/gateway-api#retries-and-errors). |
-| `timeoutMs` | `35000` | Per-request timeout. Keep it above the gateway's round wait, or a retry starts a second round. |
-| `context` | none | Cached registry inputs from [`prepareContext`](/sdk/gateway-api#preparecontext). |
+| `maxRetries` | `6` | Maximum attempts. See [retries and errors](#retries-and-errors). |
+| `timeoutMs` | `35000` | Per-request timeout. Keep it above the gateway's round wait (`roundTimeoutSeconds` in `/v1/info`, 30 s), or a retry starts a second round. |
+| `context` | none | Cached registry inputs from [`prepareContext`](#preparecontext). |
+| `requireProvider` | `false` | Ask for a [provider-signed round](#provider-signed-rounds). |
 
 ### Private APIs
 
-Put secrets in an `http` input's URL (after the host), a header value or a request body as `{{secret.<name>}}` placeholders and pass their values in `encrypt.secrets`:
+Put secrets in an `http` input's URL (after the scheme, host and port), a header value or a request body text as `{{secret.<name>}}` placeholders, and pass their values in `encrypt.secrets`:
 
 ```ts
+import { MolphaSDK, jsonPriceSource } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
+
 const result = await sdk.gateway.requestSignedData({
   source: jsonPriceSource({
     url: "https://api.example.com/private-price?key={{secret.apiKey}}",
@@ -68,14 +89,21 @@ const result = await sdk.gateway.requestSignedData({
 });
 ```
 
-The SDK encrypts the secrets for every node of the registry version, because the committee is not known until the gateway stamps the round. Before encrypting, `MolphaSDK` checks the gateway's node keys against the on-chain `Node` accounts (`solana.verifyNodeKeysForPrivateApi`). A standalone `MolphaGateway` throws unless you pass `verifyNodeKeys` or set the unsafe `allowUnverifiedNodeKeysForPrivateApi`. The `sourceId` is derived from the source with its placeholders, never from the secret values, and a node accepts the decrypted source only if it equals the public one except where a placeholder stood.
+The SDK encrypts the secrets for every live node of the registry version, because the committee is not known until the gateway stamps the round; the gateway forwards only the selected nodes' envelopes. Before encrypting, `MolphaSDK` checks the gateway's node keys against the on-chain `Node` accounts (`solana.verifyNodeKeysForPrivateApi`). A standalone `MolphaGateway` throws unless you pass `verifyNodeKeys` or set the unsafe `allowUnverifiedNodeKeysForPrivateApi`. The `sourceId` is derived from the source with its placeholders, never from the secret values, and a node accepts the decrypted source only if it equals the public one except where a placeholder stood.
+
+<Note>
+Private API delivery is still marked pre-production in the SDK: it awaits gateway and node test vectors.
+</Note>
 
 ### Paywalled API sources
 
 When the API source itself answers HTTP 402 (x402), pass `sourcePayment` to pay it from your own EVM wallet:
 
 ```ts
-import { createEvmSignerFromPrivateKey } from "@molpha/sdk";
+import { MolphaSDK, createEvmSignerFromPrivateKey, type ParsedSource } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
+declare const source: ParsedSource;
 
 const result = await sdk.gateway.requestSignedData({
   source,
@@ -84,13 +112,47 @@ const result = await sdk.gateway.requestSignedData({
 });
 ```
 
-The SDK reads the source's 402 terms and signs one authorization per node in the round's eligible set, `min(signaturesRequired + redundancyBuffer, nodeCount)`. Only authorizations a node spends settle. Payment goes to the source, not to Molpha, and the round still costs one unit of subscription quota. The SDK signs `exact` USDC payments on Base and Base Sepolia only. Without `sourcePayment`, a paywalled source throws `UpstreamPaymentRequiredError` with the gateway's `quote`.
+The SDK reads the source's 402 terms and signs one EIP-3009 authorization per node in the round's eligible set, `min(signaturesRequired + redundancyBuffer, live nodes)`. Only authorizations a node spends settle. Payment goes to the source, not to Molpha, and the round still costs one unit of subscription quota. The SDK signs `exact` USDC payments on Base and Base Sepolia only, and a paid source must have exactly one `http` input. Without `sourcePayment`, a paywalled source throws `UpstreamPaymentRequiredError` with the gateway's `quote`. Pass your own `EvmSigner` to keep the key in a wallet or KMS.
 
-This is separate from paying Molpha per request with [x402](/access-models/x402). The SDK does not wrap the x402 pay-per-request endpoint; call it over HTTP as described there.
+This is separate from paying Molpha per request with [x402](/access-models/x402). The SDK does not wrap the x402 pay-per-request endpoint; call it over HTTP as described there, or use the [MCP server](/mcp/overview).
+
+### Provider-signed rounds
+
+A source may name its data provider in a top-level `provenance` block. With `requireProvider: true`, the provider's own signer co-signs the round, and its bit (`64 + slot`) in the signers bitmap proves the provider signed exactly this attestation. It proves who signed, not that the value is right.
+
+```ts
+import { MolphaSDK, defineSource, sx } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
+
+const source = defineSource({
+  inputs: {
+    px: sx.httpInput({ url: "https://api.provider.example/btcusd", decode: sx.jsonDecode({ price: "$.price" }) }),
+  },
+  transform: sx.rescale(sx.ref("px.price"), { scale: 8 }),
+  output: { type: "int256", decimals: 8 },
+  provenance: { provider: 1 },
+});
+
+const result = await sdk.gateway.requestSignedData({ source, signaturesRequired: 3, requireProvider: true });
+```
+
+- The provider counts toward `signaturesRequired`, so the round is `signaturesRequired - 1` nodes plus the provider (`nodeQuorum`), and `signaturesRequired` must be at least 2. The committee and the paid-source authorizations use that node quorum.
+- An attestation carries at most one provider bit; every verifier rejects two.
+- There is no committee-only fallback. While the provider's signer is down, or when it refuses the round, the gateway answers 503 and the round is lost. `requireProvider` on a source without `provenance`, or for a provider that is not an active signer, is a 400.
+- A provider round and a committee round of the same source and quorum cannot run in the same tick: the second gets a 409 and is retried a tick later.
+- A verifier cannot tell which provider a source names, so any registered provider's bit counts on any source. A consumer that needs one provider pins it with the chain's `verifyProvenance`; see [verifiers](/verifiers/overview).
+
+No provider signer is registered on the current deployment yet, so these requests fail until one is.
 
 ## `prepareContext`
 
 ```ts
+import { MolphaSDK, type ParsedSource } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
+declare const sources: ParsedSource[];
+
 const context = await sdk.gateway.prepareContext();
 
 for (const source of sources) {
@@ -98,18 +160,26 @@ for (const source of sources) {
 }
 ```
 
-Reads the registry version, redundancy buffer and node count from Solana and the node list from `GET /v1/nodes`, in parallel, and returns a [`RoundContext`](/sdk/reference#roundcontext). With a full context, each `requestSignedData` is a single POST. Nothing is cached automatically. If the gateway reports that the context's registry version is no longer current, the call re-reads the registry once and retries without spending an attempt; still refresh a long-lived context when the registry version changes.
+Reads the registry version, redundancy buffer, slot count and live slots from Solana and the node list from `GET /v1/nodes`, in parallel, and returns a [`RoundContext`](/sdk/reference#roundcontext). With a full context, each `requestSignedData` is a single POST. Nothing is cached automatically. If the gateway reports that the context's registry version is no longer current, the call re-reads the registry once and retries without spending an attempt. Still refresh a long-lived context when the registry version changes: the SDK refuses a cached node list that does not match the registry's live slots.
 
 ## `requestAndSubmit`
 
 ```ts
+import { MolphaSDK, type ParsedSource } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
+declare const source: ParsedSource;
+
 const { result, signature, feed } = await sdk.requestAndSubmit({ source, signaturesRequired: 3 });
 ```
 
 Calls `requestSignedData` with the same options, then `sdk.solana.submitAttestation(result)`, which verifies the signature on-chain and writes the submitter's `Feed` account. If the round succeeds but the submit fails, it throws `SubmitFailedError`. The round is already paid for, so resubmit `error.result` instead of requesting a new one:
 
 ```ts
-import { SubmitFailedError } from "@molpha/sdk";
+import { MolphaSDK, SubmitFailedError, type ParsedSource } from "@molpha/sdk";
+
+declare const sdk: MolphaSDK;
+declare const source: ParsedSource;
 
 try {
   await sdk.requestAndSubmit({ source, signaturesRequired: 3 });
@@ -121,17 +191,40 @@ try {
 
 To update many feeds, use [`requestMany`](/sdk/reference#requestmany).
 
+## `simulateSource`
+
+Check a source's logic, a [policy](/concepts/policies) included, without paying for a round. The gateway evaluates the source over inputs you supply with the nodes' own evaluator, on `POST /v1/source/simulate`. Nothing is fetched, signed or charged.
+
+```ts
+import { DEFAULT_GATEWAY_ENDPOINT, simulateSource, type ParsedSource } from "@molpha/sdk";
+
+declare const source: ParsedSource; // a policy source with inputs venueA and venueB
+
+const sim = await simulateSource(DEFAULT_GATEWAY_ENDPOINT, source.doc, {
+  venueA: { body: '{"price": 65000.12}' },
+  venueB: { error: "fetch" },
+});
+
+sim.value?.display;    // what nodes would sign, when the source gives a value
+sim.policy?.outcome;   // "conclusive" or "inconclusive"
+sim.error;             // the stage where the source refused, when it did
+```
+
+Each input is one of `{ body, bodyHex? }` (an HTTP response body, decoded with the source's own decoder), `{ fields, block? }` (decoded fields, and the block or slot of a chain input) or `{ error: "fetch" | "decode" }`. Options: `timestampMs` (the round timestamp to evaluate at; default the gateway's clock), `timeoutMs` and `fetch`. The SDK checks that the answer's `sourceId` is the source it sent. A malformed request (400), a private source (422) or a rate limit (429, 503) throws `SimulateError` with `status` and, where given, `retryAfterMs`.
+
+`sdk.gateway.simulateSource(source, inputs, opts?)` does the same against the client's first endpoint, or `opts.endpoint`.
+
 ## Retries and errors
 
-`requestSignedData` makes up to `maxRetries` attempts and throws the last error when they run out. Each attempt tries every endpoint in order. There is no idempotency key: every attempt the gateway accepts is a new round that spends another unit of quota.
+`requestSignedData` makes up to `maxRetries` attempts and throws the last error when they run out. Each attempt tries every endpoint in order. There is no idempotency key: every attempt the gateway accepts is a new round that spends another unit of quota, and with a paywalled source another set of authorizations. Set `maxRetries: 1` to make one attempt and decide about retries yourself.
 
 | Gateway answer | SDK behaviour |
 |---|---|
-| HTTP 409 | You already have a round for this source and quorum in the current tick. Tries the next endpoint, then retries after one tick (`ROUND_TICK_MS`, 100 ms) plus up to 20 ms of jitter. |
-| HTTP 503 or 429 | Gateway at capacity, too few nodes accepted, or rate limited. Tries the next endpoint, then waits the later of `Retry-After` and the backoff step (250 ms doubling to 5 s), plus jitter. |
-| HTTP 400, registry version not current | Re-reads the registry once and retries immediately, without spending an attempt. |
-| HTTP 400, 401 or 403 | Throws `GatewayError` with `status` at once. A 400 carries the gateway's reason in the message, with the path of the field for an invalid source, for example `source.inputs.c.chain: chain eip155:84532 is not supported`. 403 means the subscription is inactive or its round quota is spent. |
+| HTTP 409 | You already have a round for this source and quorum in the current tick. Tries the next endpoint, then retries after one tick (`ROUND_TICK_MS`, 100 ms) plus up to 20 ms of jitter. The SDK never computes a tick boundary from the local clock. |
+| HTTP 503 or 429 | The gateway is at capacity, too few nodes accepted the round, a provider signer is down, or you exceeded your request rate. Tries the next endpoint, then waits the later of `Retry-After` and the backoff step (250 ms doubling to 5 s), plus up to one more step. |
+| HTTP 400, registry version not current | Re-reads the registry once and retries at once, without spending an attempt. |
+| HTTP 400, 401 or 403 | Throws `GatewayError` with `status` at once. A 400 carries the gateway's reason, with the path of the field for an invalid source. 401 is a rejected RequestAuth. 403 means the subscription is inactive or its round quota is spent. |
 | HTTP 402 | Paywalled source. Signs source payments and retries if `sourcePayment` is set; otherwise throws `UpstreamPaymentRequiredError`. |
-| Timeout, network error, other 5xx | Tries the next endpoint, then waits the backoff step (half randomized). |
+| Timeout, network error, other 5xx | Tries the next endpoint, then waits the backoff step, half of it randomized. |
 
-`retryDelayMs(cause, failures)` exposes the delay calculation. Error classes are listed in [errors](/sdk/reference#errors).
+`retryDelayMs(cause, failures, random?)` exposes the delay calculation. A caller polling one feed gains nothing by asking more often than once per tick. Error classes are listed in [errors](/sdk/reference#errors).

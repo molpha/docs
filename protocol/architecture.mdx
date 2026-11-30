@@ -1,51 +1,81 @@
 ---
 title: "Architecture"
-description: "The components of Molpha, who operates each one, and the design invariants they share."
+description: "The components of Molpha, who operates each one, how a round flows through them, and the design invariants they share."
 ---
 
-This page maps Molpha's components and the invariants that let one signed attestation verify on every chain. Read it before you design an integration or review the trust model.
+This page maps Molpha's components, follows one round through them, and lists the invariants that let one signed attestation verify on every chain. Read it before you design an integration or review the trust model.
 
 ## Components
 
 ```mermaid
 flowchart LR
-    Client["SDK · MCP · your backend"] -->|"round request"| GW["Gateway<br/>(Molpha)"]
-    GW -->|"dispatch"| Nodes["Node network<br/>(independent operators)"]
+    Client["SDK · MCP · web app · your backend"] -->|"round request"| GW["Gateway<br/>(Molpha)"]
+    GW -->|"dispatch to the committee"| Nodes["Node network<br/>(independent operators)"]
+    Signer["Provider signer<br/>(optional)"] -.->|"dials in"| GW
     Nodes -->|"fetch / read"| API["Data sources<br/>(HTTP APIs · chain state)"]
     Nodes -->|"aggregate signature"| GW
     GW -->|"attestation"| Client
     GW -.->|"sampled tickets"| SOL["Solana program<br/>registry · deposits · subscriptions<br/>epoch rewards · Feed accounts"]
+    GW -.->|"round records"| ARC["Round archive<br/>(read service)"]
     Client -->|"submit_attestation"| SOL
-    SOL -.->|"node-set mirror (verifier admin)"| V["EVM and Starknet verifiers"]
+    SOL -.->|"node set, copied by the owner"| V["EVM and Starknet verifiers"]
     Client -->|"verify()"| V
 ```
 
 | Component | Operated by | Role |
 | --- | --- | --- |
-| Node network | Independent node operators, registered by the protocol authority | Read the source's inputs (HTTP APIs, and EVM, Starknet and Solana state through their own RPC providers, at a block derived from the round's time); a deterministically selected subset signs each round with secp256k1 keys. See [Chain data sources](/concepts/chains) |
-| Gateways | Molpha | Admit requests, enforce payment and quota, stamp the round timestamp, dispatch rounds to nodes, return the `Attestation`, and submit sampled rounds as epoch tickets. See [Gateways](/gateways/overview) |
-| Solana program | On-chain | Versioned node registry, node deposits and punishments, gateways, plans and subscriptions, epoch rewards, and `Feed` accounts written by permissionless `submit_attestation`. See [Solana program](/protocol/solana-program) |
-| EVM and Starknet verifiers | On-chain | Stateless: a mirror of the node key set plus `verify(attestation, maxAge)`. See [Verifiers](/verifiers/overview) |
-| SDK and MCP | Client side | [`@molpha/sdk`](https://www.npmjs.com/package/@molpha/sdk) wraps the gateway and the Solana program and builds EVM and Starknet arguments. `@molpha/mcp` exposes the same flows to agents |
+| Node network | Independent node operators, registered by the protocol authority | Read the source's inputs (HTTP APIs, and EVM, Starknet and Solana state through their own RPC providers). The nodes of each round's committee each fetch the data and contribute a partial signature with their secp256k1 keys. See [Chain data sources](/concepts/chains) |
+| Gateway | Molpha | Admits requests, checks authorization, payment and quota, stamps the round timestamp, dispatches the round to its committee, returns the `Attestation`, submits sampled rounds as epoch tickets and pushes round records to the archive. See [Gateway API](/gateways/overview) |
+| Provider signers | Data providers, registered by the protocol authority | Optional. A provider's own key co-signs a round of a source that names it. The signer dials the gateway over a websocket; nothing dials a signer. None is registered on the current deployment |
+| Solana program | On-chain | Versioned registry of nodes and provider signers, node deposits and punishments, gateways, plans and subscriptions, epoch rewards, and `Feed` accounts written by permissionless `submit_attestation`. See [Solana program](/protocol/solana-program) |
+| EVM and Starknet verifiers | On-chain | Stateless: a copy of the node keys plus `verify(attestation, maxAge)`. The owner replays Solana's node changes by hand. See [Verifiers](/verifiers/overview) |
+| Round archive | Molpha | A read service at `https://indexer.molpha.io` that stores every round the gateway ran, signed or failed, with its committee and each node's answer. An explorer feed: it never affects admission, payment or settlement. See [Round archive](/gateways/archive) |
+| SDK, MCP and web app | Client side | [`@molpha/sdk`](https://www.npmjs.com/package/@molpha/sdk) wraps the gateway and the Solana program and builds EVM and Starknet arguments. `@molpha/mcp` exposes the same flows to agents. The web app at `https://app.molpha.io` reads the gateway and the archive |
 
-A gateway response proves nothing by itself. Treat it as unverified until you verify the attestation on your chain or with `molpha-verifier`.
+A gateway response proves nothing by itself, and neither does an archive record. Treat both as unverified until you verify the attestation on your chain or with `molpha-verifier`.
+
+## A round, step by step
+
+1. **Request.** The client sends the source, the quorum (`signaturesRequired`) and its authorization: a RequestAuth signature or a sign-in session for a subscription, or an x402 payment.
+2. **Admission.** The gateway caps the rounds in flight. When it is full it answers `503` with `Retry-After` before anything is reserved or spent.
+3. **Authorization.** RequestAuth is checked first (`401` when it is invalid or its `authTimestamp` is outside the window), then the per-consumer rate limit (`429`), then the subscription and quota, or the x402 payment.
+4. **Timestamp.** The gateway stamps the round with its own clock, rounded down to the 100 ms tick: `floor(nowMs / 100) * 100`. The caller never supplies it.
+5. **Dedup.** One feed (source, quorum, registry version) runs at most one round per tick. Requests for it in the same tick share the round and its result. A second request by the same consumer for the same source and quorum in one tick is `409`; the client retries one full tick later, and the retry is a new round.
+6. **Dispatch.** The gateway draws the round's committee from the registry and sends the round to those nodes. If too few accept, it answers `503`. For a provider round it first gets the provider signer's commitment; if the signer is down or refuses, the round fails with `503` and there is no committee-only fallback.
+7. **Signing.** The committee nodes fetch the source, agree on the value, and produce one aggregate Schnorr signature. Nodes refuse a timestamp that is off the grid or outside their clock window.
+8. **Response.** The gateway returns the `Attestation`, records the round for quota and payments, pushes it to the archive, and a lottery picks some rounds as epoch tickets for `submit_ticket`.
+
+Details of each status code are on [Gateway API](/gateways/overview#status-codes) and [Round timing](/concepts/attestations#round-timing).
+
+## Load limits
+
+| Limit | Where | Answer |
+| --- | --- | --- |
+| One round per feed per 100 ms tick (10 per second) | Protocol grid, enforced by gateway and nodes | Requests share the round |
+| One request per consumer, source and quorum per tick | Gateway | `409` |
+| Rounds in flight | Gateway admission (`limits.max_inflight_rounds`) | `503` with `Retry-After` |
+| Requests per consumer | Gateway (`limits.consumer_rps`) | `429` |
+| Rounds per dispatching gateway | Each node: a safety fuse of 400 per second, burst 800, and at most 256 rounds in flight | The node declines; the gateway counts it as not accepted |
+
+The grid bounds each feed, and the gateway bounds total load. The node fuse sits far above what the gateway admits and only guards against a misbehaving gateway.
 
 ## Design invariants
 
 1. **Stateless verification on EVM and Starknet.** `verify()` holds no feed, round or reward state; everything arrives in calldata. One signed payload is valid on every chain at once.
 2. **No `chainId` in the signed message.** One signing round serves every chain.
 3. **The signature commits to the signer set.** `signersBitmap` is inside the signed message.
-4. **Selection is derivable on-chain.** The eligible group comes from `(sourceId, registryVersion, timestamp / 1000)`, the quorum and the snapshot's redundancy buffer. Verifiers re-derive it and never take it from the caller.
-5. **Registry snapshots fix their key sets.** A signature is checked against the snapshot its payload names. A superseded snapshot stays acceptable only for a grace period. See [Registry versions](/concepts/registry-versions).
+4. **Verification does not depend on the committee.** Any `signaturesRequired` live slots of the named registry version verify. The committee draw (`MOLPHA_SELECTION_V1`) is public and deterministic; gateways and nodes use it for load balancing, and the Solana program uses it for epoch tickets and to slash unsolicited signers.
+5. **Registry snapshots fix their key sets, and slots are stable.** A signature is checked against the snapshot its payload names. A removed node leaves a hole, so every other node keeps its bit. A superseded snapshot stays acceptable only for a grace period. See [Registry versions](/concepts/registry-versions).
 6. **Plain-sum aggregation with proof of possession.** No delinearization coefficients and no precomputed global key; rogue-key safety comes from proof of possession at registration.
-7. **Replay and freshness belong to the consumer.** Verifiers check signatures, not usage. See the [consumer checklist](/verifiers/overview#consumer-checklist).
+7. **Time is on a fixed grid.** Round timestamps are unix milliseconds on a 100 ms grid; committees, epochs, registry activation and every chain clock use seconds (`timestamp / 1000`).
+8. **Replay and freshness belong to the consumer.** Verifiers check signatures, not usage. See the [consumer checklist](/verifiers/overview#consumer-checklist).
 
 The math behind invariants 3, 4 and 6 is in [Cryptography](/protocol/cryptography).
 
 ## Next steps
 
 <CardGroup cols={3}>
-  <Card title="Cryptography" href="/protocol/cryptography">Selection, proof of possession and the verification pipeline.</Card>
+  <Card title="Cryptography" href="/protocol/cryptography">Aggregation, proof of possession and the committee draw.</Card>
   <Card title="Solana program" href="/protocol/solana-program">Accounts, instructions, epochs and slashing.</Card>
   <Card title="Security model" href="/protocol/security-model">What verification proves and who you trust.</Card>
 </CardGroup>

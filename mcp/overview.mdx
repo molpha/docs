@@ -1,21 +1,26 @@
 ---
 title: "MCP server"
 sidebarTitle: "Overview"
-description: "Give AI agents typed tools for requesting, paying for and publishing threshold-signed data."
+description: "Give AI agents typed tools for reading on-chain data, building and checking sources, and requesting, paying for and publishing threshold-signed data."
 ---
 
-The Molpha MCP server lets an AI agent derive source IDs, run signing rounds, pay for them, publish results to Solana and build verifier calls for EVM and Starknet, all as structured tools instead of prompt glue. It speaks the [Model Context Protocol](https://modelcontextprotocol.io/) and works with Claude, Cursor, VS Code, Codex and other MCP clients.
+The Molpha MCP server (`@molpha/mcp` `0.2.0`) lets an AI agent derive source IDs, check sources and policies, read on-chain data, run signing rounds, pay for them, publish results to Solana and build verifier calls for EVM and Starknet, all as structured tools instead of prompt glue. It speaks the [Model Context Protocol](https://modelcontextprotocol.io/) and works with Claude, Cursor, VS Code, Codex and other MCP clients.
+
+It is built on [`@molpha/sdk`](/sdk/overview) `0.3.0` and uses its defaults: the gateway `https://gateway.molpha.io` and the Solana devnet program `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB`. Treat it as testnet software.
 
 ## Choose an integration
 
 |  | [Hosted: `mcp.molpha.io`](/mcp/hosted) | [Local: stdio](/mcp/local) |
 | --- | --- | --- |
-| Install | Nothing. Add the URL to your client. | `npx -y @molpha/mcp`, Node.js 24 or later |
+| Install | Nothing. Add the URL to your client. | `npx -y @molpha/mcp@0.2.0`, Node.js 24 or later |
 | Who signs | Your own wallet. The server holds no key. | A signer the server holds: local keypair, Privy or Turnkey |
 | Subscription rounds | Sign in with your wallet (SIWX), then run rounds | One call |
 | x402 rounds | Prepare, sign the USDC transfer, execute | One call |
-| Spending limits | Your wallet's own policy, plus the server's per-round x402 price cap | Dry-run lock plus per-round and daily caps |
+| Solana submit | Prepare, sign, send | One call, or `autoSubmit` on a round |
+| Molpha Data | Read tools; sign a template's `source` with the round tools | Read tools, plus `execute_data_round` |
+| Spending limits | Your wallet's own policy, plus the server's per-round x402 price cap | Dry-run lock, plus per-round and daily caps |
 | Private API secrets | Not supported | Supported on subscription rounds |
+| Tools | 42 | 39 with a signer, 35 read-only |
 | Best for | Getting started; agents that bring their own wallet | Unattended agents; private API sources |
 
 Both run the same server code and return the same signed artifacts.
@@ -24,19 +29,23 @@ Both run the same server code and return the same signed artifacts.
 
 | Tool | What it does | Hosted | Local |
 | --- | --- | :-: | :-: |
-| `get_capabilities` | Network, registry, nodes, chains, verifier addresses, limits | ✓ | ✓ |
-| `derive_source_id` | `sourceId` and canonical JSON for a `source` | ✓ | ✓ |
+| `get_capabilities` | Run level, network, registry, nodes, gateways, chains, verifier addresses, limits | ✓ | ✓ |
+| `derive_source_id` | Validate a `source`; its `sourceId`, canonical JSON and determinism warnings | ✓ | ✓ |
+| `analyze_source` | What a source can do: inputs, and for a policy its candidates, INCONCLUSIVE reasons and fallback words. No network. | ✓ | ✓ |
+| `simulate_source` | Evaluate a source over inputs you supply, on the gateway. Nothing fetched, signed or charged. | ✓ | ✓ |
 | `describe_feed`, `get_latest_value` | Read a Solana `Feed` account | ✓ | ✓ |
 | `describe_access` | Is a wallet a subscription owner or delegate, and its limits | ✓ | ✓ |
 | `get_x402_status` | x402 price quote, payee and the payer's USDC balance | ✓ | ✓ |
 | `list_providers`, `get_provider`, `quote_source_payment` | Integrated data providers and paywalled sources | ✓ | ✓ |
 | `build_verifier_calldata` | EVM or Starknet `verify()` arguments (builds calldata only; verifies nothing) | ✓ | ✓ |
+| `list_data_templates`, `read_data` and 21 template tools | [Molpha Data](/data/overview): unsigned on-chain reads with the source they read. Need the Molpha Data service; see [the note](/mcp/tools#molpha-data-tools). | ✓ | ✓ |
 | `execute_subscription_round` | Round paid from a subscription | after sign-in | ✓ |
 | `execute_x402_round` | Round paid per request with x402 | after `prepare_x402_round` | ✓ |
 | `submit_attestation` | Write an attestation to Solana | as `prepare_submit_attestation` + `send_signed_transaction` | ✓ |
+| `execute_data_round` | Sign a Molpha Data template through a round tool | pass the `source` to a round tool | ✓ |
 | `begin_session`, `complete_session` | Sign in with your wallet (SIWX) | ✓ | — |
 
-Inputs, outputs and error codes are in the [tool reference](/mcp/tools).
+Every tool, with its inputs and error codes, is in the [tool reference](/mcp/tools).
 
 ## How it fits together
 
@@ -51,11 +60,14 @@ flowchart LR
     Server --> Out["Attestation + verifier args"]
 ```
 
-The server is an adapter and a policy boundary, not a source of truth. Every round tool returns the signed attestation plus ready-made verifier arguments for each chain you ask for. Treat that attestation, not the agent's summary of it, as the trust anchor.
+The server is an adapter and a policy boundary, not a source of truth. Every round tool returns the signed attestation plus ready-made verifier arguments for each chain you ask for. Treat that attestation, not the agent's summary of it, as the trust anchor, and verify it on chain before acting on it (see [verifiers](/verifiers/overview)).
+
+Sources are JSON documents; the format is described in [sources](/concepts/sources), and the policy block in [policies](/concepts/policies).
 
 ## Safety model
 
 - **Every round spends.** There is no idempotency key: a repeated call after an unclear error is a new round. Read state (`describe_feed`, `get_x402_status`) before retrying.
 - **Limits live outside the prompt.** On the hosted server, set a spending policy on your wallet. On a local server, use the dry-run lock and caps, which an agent cannot switch off from a conversation.
 - **Untrusted payment terms are checked.** Before anything is signed, the server checks a gateway's `402` terms against what it derives itself: the protocol treasury as payee, the protocol USDC mint, the protocol price and the cluster.
+- **Sources are re-hashed.** A source Molpha Data returns is refused unless it hashes to its `sourceId`, and every round request carries the `sourceId` the server derived, so the gateway refuses a source it would read differently.
 - **Verify before acting.** `build_verifier_calldata` builds arguments only. Your contract or service calls `verify()`.

@@ -1,5 +1,21 @@
 ---
 title: "Aave v3 reserve rate or index"
 sidebarTitle: "Aave v3 reserve rate or index"
-openapi: "data-openapi.json GET /v1/{chain}/lending/{market}/markets/{asset}"
+openapi: "data-openapi.json GET /v1/data/lending/aave/reserve"
 ---
+
+Template `lending.aave.reserve@1` · Lending · reserve rates and indexes · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/aave/reserve` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/aave/reserve/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/aave/reserve/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/aave/reserve/source?asset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&chain=ethereum"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/aave/reserve?asset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&chain=ethereum"
+```

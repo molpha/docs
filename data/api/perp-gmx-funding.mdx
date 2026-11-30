@@ -1,0 +1,21 @@
+---
+title: "GMX v2 funding rate"
+sidebarTitle: "GMX v2 funding rate"
+openapi: "data-openapi.json GET /v1/data/perp/gmx/funding"
+---
+
+Template `perp.gmx.funding@1` · Perps · GMX · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/perp/gmx/funding` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/perp/gmx/funding/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/perp/gmx/funding/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/perp/gmx/funding/source?chain=arbitrum&market=eth-usdc"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/perp/gmx/funding?chain=arbitrum&market=eth-usdc"
+```

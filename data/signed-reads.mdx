@@ -1,82 +1,193 @@
 ---
 title: "Signed reads"
 sidebarTitle: "Signed reads"
-description: "Have a template signed by the Molpha nodes, paid with your own session, RequestAuth or x402 payment, and verify the result on Solana, EVM or Starknet."
+description: "Get a template's value threshold-signed by the Molpha nodes, paid with x402 or a subscription session, and verify it on Solana, EVM or Starknet."
 ---
 
-With `attest=true` Molpha Data sends the template's source to the gateway for a round. Molpha Data holds no
-subscription and no funds: you authorize the round, exactly as you would at the gateway.
+`GET /v1/data/<template>?<params>` is a round. The gateway derives the template's source (or reuses one it derived
+in the last 10 minutes for the same parameters), then hands the request to its execute route exactly as if you had
+posted that source yourself:
 
-## Pay for the round
-
-| You send | The round is paid by | Notes |
+| You send | The round runs on | Paid by |
 | --- | --- | --- |
-| `Authorization: Bearer <token>` | Your subscription | A session from the gateway's [sign-in](/gateways/api/session-create) |
-| `X-Molpha-Consumer-Authority`, `X-Molpha-Auth-Sig`, `X-Molpha-Auth-Timestamp` (and `X-Molpha-Subscription-Owner` for a delegate) | Your subscription | [RequestAuth](/access-models/subscriptions) signs the `sourceId`, so derive it first with `POST /v1/sources/derive` |
-| `PAYMENT-SIGNATURE` | x402, per round | Send nothing first: the gateway's `402` and its `PAYMENT-REQUIRED` header come back unchanged. Pay, then resend |
+| No `Authorization` header (the default) | `POST /v1/x402/execute` | One x402 USDC payment |
+| `Authorization: Bearer <session token>` | `POST /v1/round/execute` | One round of your subscription's quota |
 
-```ts
-import { MolphaDataClient, requestAuthDigest } from "@molpha/sdk/data";
+The execute route's answer is passed on unchanged, with one added header, `Molpha-Source-Id`, naming the derived
+source. The gateway uses its current registry version.
 
-const data = new MolphaDataClient();
-const request = { template: "lst.rate", params: { chain: "ethereum", token: "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0" } };
+## Choose the quorum
 
-// With a sign-in session:
-const signed = await data.readSigned(request, { bearer: sessionToken });
+`signaturesRequired` is the one query parameter that is not a template parameter. It defaults to **3**.
 
-// Or with RequestAuth: derive, sign the digest with the consumer key, send the signature.
-const { sourceId } = await data.derive(request);
-const authTimestamp = Math.floor(Date.now() / 1000);
-const digest = requestAuthDigest({ programId, gatewayPda, sourceId, signatures: 3, authTimestamp });
-const authSig = signEd25519(digest); // your wallet or key
-const signed2 = await data.readSigned(request, { requestAuth: { consumerAuthority, authSig, authTimestamp } });
+```bash
+curl -i "https://gateway.molpha.io/v1/data/lst/rate?chain=ethereum&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0&signaturesRequired=3"
 ```
 
-`programId` and `gatewayPda` come from the gateway's [`GET /v1/info`](/gateways/api/info). Options: `signatures`
-(the quorum, default 3) and `verifierMaxAge` (seconds written into the EVM and Starknet calldata, default 300).
+- It must be a whole number from 1 to 255 (`400 PARAM_INVALID` otherwise). The round is then refused with `400` for a
+  quorum below the protocol minimum of 3 or above the registry's node count, and on a subscription with `403` above
+  your plan's maximum.
+- A tolerance-mode source needs at least 3.
+- It is not part of the `sourceId`, but it is part of the round, the x402 price and the signed message. On Solana a
+  feed account is keyed by `sourceId`, `signaturesRequired` and the submitter, so pick one quorum per feed.
 
-A same-tick duplicate (`409`) and a stale registry version are retried once. Nothing else is retried, because a
-retry is a new round that spends another quota unit or payment.
+## Pay with x402
 
-## What the service checks
+Without a session the first answer is the x402 quote:
 
-Before it answers, the service checks that the gateway signed this source and this quorum, that a snapshot's
-payload hashes to the signed value, and that the aggregate signature verifies against the gateway's node keys
-(`round.check.signature`: `valid`, or `unchecked` for another registry version). A signature that does not verify is
-`502 BAD_ATTESTATION`. These checks are a convenience: the authority is a verifier contract, or Solana's
-`submit_attestation`.
+```bash
+curl -i "https://gateway.molpha.io/v1/data/token/supply?chain=ethereum&token=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+# HTTP/2 402
+# molpha-source-id: 0x86a196b1…
+# payment-required: eyJ4NDAy…
+```
 
-## Verify the result
+1. The `402` carries the x402 v2 requirements in the `PAYMENT-REQUIRED` header (base64) and in the body: Solana
+   devnet USDC, the amount, `payTo` (the protocol treasury), `extra.feePayer` and `extra.memo`. The memo commits to
+   the source, the quorum and the registry version.
+2. Sign a payment that matches the quote exactly, as [x402 pay-per-request](/access-models/x402) describes.
+3. Send the same `GET` again with `PAYMENT-SIGNATURE: <base64 payment payload>`. The gateway verifies the payment
+   before it dispatches the round, and answers `200` with the attestation and a `PAYMENT-RESPONSE` settlement receipt.
 
-`verifierArgs` carries what each chain's verifier takes:
+The price is `0.05 + 0.01 × (signaturesRequired + redundancy buffer)` USDC on this deployment: 0.10 USDC at the
+default quorum of 3. Always pay what the `402` quotes.
 
-| Chain | Field | Use |
+## Pay with a subscription session
+
+Sign in once with the wallet of the subscription owner or of one of its delegates
+([`POST /v1/session/challenge`](/gateways/api/session-challenge), then [`POST /v1/session`](/gateways/api/session-create)),
+and send the token as a bearer token:
+
+```bash
+curl "https://gateway.molpha.io/v1/data/token/supply?chain=ethereum&token=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48" \
+  -H "Authorization: Bearer $MOLPHA_SESSION"
+```
+
+Each value uses one round of your plan's quota. An unknown, expired or revoked token is `401` at no cost. See
+[Subscriptions](/access-models/subscriptions).
+
+## Sign with RequestAuth
+
+Template routes do not take RequestAuth, because a RequestAuth signature covers the `sourceId`, which you only learn
+from `/source`. Take the source from `/source` and request the round like any other source. With the SDK:
+
+```ts
+import { web3 } from "@anchor-lang/core";
+import { MolphaSDK, parseSource } from "@molpha/sdk";
+import { walletFromKeypairFile } from "@molpha/sdk/utils";
+
+const sdk = new MolphaSDK({
+  connection: new web3.Connection("https://api.devnet.solana.com", "confirmed"),
+  wallet: walletFromKeypairFile("~/.config/solana/id.json"), // the subscription owner or a delegate
+});
+
+const url =
+  "https://gateway.molpha.io/v1/data/token/supply/source" +
+  "?chain=ethereum&token=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+const derived = await (await fetch(url)).json();
+
+// Re-hash the source yourself: never trust a sourceId you did not compute.
+const source = parseSource(derived.canonical);
+if (source.idHex !== derived.sourceId) throw new Error("sourceId mismatch");
+
+const result = await sdk.gateway.requestSignedData({ source, signaturesRequired: 3 });
+const { signature, feed } = await sdk.solana.submitAttestation(result);
+```
+
+Without the SDK, post the source with RequestAuth (`authSig`, `authTimestamp`, `consumerAuthority`,
+`subscriptionOwner`, `signaturesRequired`, `registryVersion`) to [`POST /v1/round/execute`](/gateways/api/round-execute).
+
+<Warning>
+  The `@molpha/sdk/data` entry (`MolphaDataClient`) in `@molpha/sdk` 0.3.0 was written for a standalone Molpha Data
+  service at `data.molpha.io`, which is not deployed. Use the gateway routes on this page.
+</Warning>
+
+## The response
+
+A `200` is the execute routes' `AttestationResponse`:
+
+```json
+{
+  "status": "completed",
+  "data": {
+    "attestation": {
+      "payload": {
+        "sourceId": "0x86a196b1…",
+        "value": "…",
+        "timestamp": 1796074598400,
+        "registryVersion": 5,
+        "signaturesRequired": 3
+      },
+      "signature": { "signature": "…", "commitment": "…", "signersBitmap": "…" }
+    },
+    "value": "…",
+    "fresh": true,
+    "roundId": "…"
+  }
+}
+```
+
+| Field | Signed | Meaning |
 | --- | --- | --- |
-| EVM | `evm.calldata` | A raw `eth_call` to the [verifier](/verifiers/evm): `verify(attestation, maxAge)` returns `(bool, uint8)` |
-| Starknet | `starknet.calldata` | 13 felts for `verify` on the [Starknet verifier](/verifiers/starknet) |
-| Solana | `solana.data`, `solana.coalitionKey` | The whole `submit_attestation` instruction data; or pass the envelope to the SDK (`toAttestation`, then `submitAttestation`) |
+| `data.attestation.payload.sourceId` | Yes | The template's source: equal to `Molpha-Source-Id` and to the `sourceId` from `/source` |
+| `data.attestation.payload.value` | Yes | The 32-byte value, encoded by the source's output (see the template's `returns`) |
+| `data.attestation.payload.timestamp` | Yes | Unix **milliseconds**, the start of the round's 100 ms tick, set by the gateway. Use `timestamp / 1000` against chain clocks and `maxAge` |
+| `data.attestation.payload.registryVersion`, `signaturesRequired` | Yes | The node set and the quorum the round was signed under |
+| `data.attestation.signature` | | The aggregate Schnorr signature: `signature`, `commitment`, `signersBitmap` |
+| `data.value` | No | The signed value rendered as a decimal. Display only |
+| `data.roundId` | No | The round's ID, the key of its record in the [round archive](https://indexer.molpha.io) |
+| `data.valuePreimage` | No | For a `keccak256` output (the snapshot templates): the bytes that hash to `payload.value`. This is the only copy |
 
-`verify` never reverts on a bad attestation: check both the result and its code. `POST /v1/verify` asks the service
-to check an attestation for you, locally and against the verifier contracts it is configured with.
+For a snapshot, check `keccak256(valuePreimage) == payload.value`, then decode the preimage with the `layout` from
+`/source`.
 
-A valid signature does not replace your own policy: check freshness, the `sourceId` you expect, and the quorum.
+## Verify it
 
-## Snapshots
+A template's attestation is an ordinary Molpha attestation: verify it on Solana, an EVM chain or Starknet as
+[Verify and publish](/verifiers/overview) describes. The SDK's verifier helpers take its `Attestation` type, whose
+signature fields are named differently from the wire. Map them like this:
 
-`POST /v1/snapshot` and the snapshot templates (`token.snapshot`, `dex.pool.snapshot`) sign `keccak256(payload)`,
-where the payload is up to four raw reads, each cut to a fixed length, concatenated. The response carries the
-`payload`, its `layout`, and `fields` decoded from it by the service. Fields are recomputed, not signed: check
-`keccak256(payload)` against the verified value, then decode the same bytes with the layout
-(`decodePayload` in the SDK). A snapshot is exact mode, so a Solana account written every slot often fails a round.
+```ts
+import { buildEvmVerifierArgs, type Attestation } from "@molpha/sdk";
+
+const res = await fetch(templateUrl, { headers: { Authorization: `Bearer ${session}` } });
+const { data } = await res.json();
+
+const attestation: Attestation = {
+  payload: data.attestation.payload,
+  signature: {
+    s: data.attestation.signature.signature,
+    commitmentAddr: data.attestation.signature.commitment,
+    signersBitmap: data.attestation.signature.signersBitmap,
+  },
+  value: data.value,
+  fresh: data.fresh,
+  ...(data.valuePreimage ? { valuePreimage: data.valuePreimage } : {}),
+};
+
+const { attestation: evmAttestation, maxAge } = buildEvmVerifierArgs(attestation, { maxAge: 300 });
+// or: await sdk.solana.submitAttestation(attestation);
+```
+
+A valid signature does not replace your own policy. Check that `payload.sourceId` is the source you derived and
+re-hashed, that `signaturesRequired` is the quorum you require, and that `timestamp / 1000` is fresh enough for
+you. A gateway response proves neither settlement nor on-chain verification.
 
 ## Errors
 
-| HTTP | Code | When |
+The value route answers with the execute routes' `{status, error}` body once the round starts, and with the
+[Molpha Data error body](/data/overview#errors) for a failure before it.
+
+| HTTP | When | What to do |
 | --- | --- | --- |
-| 401 | `UNAUTHORIZED` | The gateway refused the session or RequestAuth |
-| 402 | (gateway's body) | x402: the gateway's quote, with `PAYMENT-REQUIRED` |
-| 403 | `SUBSCRIPTION_REFUSED` | Subscription inactive, delegate not allowed, or quota spent |
-| 409 | `DUPLICATE_ROUND` | Still a same-tick duplicate after one retry |
-| 424 | `ASSERTION_FAILED` | The nodes refused the data: the source's own check failed (`stage: "source assertion"`) |
-| 502 | `BAD_ATTESTATION`, `GATEWAY_ERROR` | The gateway signed something else, or failed |
-| 503 | `ROUND_FAILED` | The round did not complete. `likelyDiverged: true` for an exact source over a Solana account: the nodes most likely read different bytes |
+| 400 | The round request was refused, for example a quorum below the minimum; or a malformed query | Fix the request |
+| 401 | The session token is unknown, expired or revoked | Sign in again |
+| 402 | No session and no payment: the x402 quote | Pay and resend with `PAYMENT-SIGNATURE` |
+| 403 | The subscription is inactive, the delegate is not authorized, the quorum exceeds the plan's maximum, or the quota is spent | Check the subscription |
+| 409 | You already have a round for this source and quorum in this 100 ms tick, or the payment was already used | Retry once after one tick (100 ms plus a small jitter). An unused payment stays usable |
+| 422 | A template parameter is wrong, or the template does not run on that chain | Fix the parameters |
+| 429 | Too many new derivations from this address, or too many rounds for this consumer | Retry after `Retry-After` |
+| 503 | No quorum could form, the gateway is at capacity, a fact could not be read, or the nodes refused the data | Retry after `Retry-After`. For x402, read [Retries and failures](/access-models/x402#retries-and-failures) first: a dispatched round can spend the payment |
+
+There is no idempotency key: every retry that reaches the nodes is a new round that spends another quota unit or
+needs another payment.

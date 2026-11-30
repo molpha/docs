@@ -3,3 +3,11 @@ title: "Get on-chain nodes"
 sidebarTitle: Nodes
 openapi: "gateway-openapi.yaml GET /v1/nodes"
 ---
+
+Returns the nodes of the current on-chain registry version and the selection parameters of the same snapshot. The gateway reads this from Solana; it is not gateway configuration. It returns `503` when the gateway has no current snapshot.
+
+- `nodes[].index` is the node's registry slot, which is also its bit in an attestation's `signersBitmap`. Slots are stable: a removed node leaves a hole, so indexes need not be contiguous.
+- `nodes[].signingKey` is the node's compressed secp256k1 public key in hex. It is the key a private source's secrets are encrypted for.
+- `registry` gives `version`, `nodeCount` (live nodes), `slotCount` (slots, holes included) and `redundancyBuffer`. A round is sent to `min(quorum + redundancyBuffer, nodeCount)` nodes.
+
+The SDK reads this endpoint in `prepareContext()`. Pass the result as `context` on later `requestSignedData` calls to skip the lookup.

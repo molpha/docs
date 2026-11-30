@@ -3,3 +3,11 @@ title: "List integrated providers"
 sidebarTitle: Providers
 openapi: "gateway-openapi.yaml GET /v1/providers"
 ---
+
+Returns the data providers this gateway integrates, each with the access flows it can serve now (`api_key`, `x402`) and its number of ready-made feeds. It is static configuration: no authentication and no provider call. A provider with an empty `flows` list has no flow served at the moment, and the list is empty when no provider is enabled.
+
+Use [`GET /v1/providers/{providerId}`](/gateways/api/providers-get) for a provider's hosts, terms and feeds.
+
+<Note>
+An integrated provider is a data source the gateway knows how to reach. It is not a provider signer: a provider that co-signs attestations (`requireProvider`) is a separate on-chain registration, and none is registered on devnet yet.
+</Note>

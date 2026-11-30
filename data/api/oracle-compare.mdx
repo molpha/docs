@@ -1,5 +1,21 @@
 ---
 title: "Two oracle prices compared"
 sidebarTitle: "Two oracle prices compared"
-openapi: "data-openapi.json GET /v1/{chain}/oracles/compare"
+openapi: "data-openapi.json GET /v1/data/oracle/compare"
 ---
+
+Template `oracle.compare@1` · Oracle · cross-check · reads EVM, Starknet, Solana
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/oracle/compare` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/oracle/compare/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/oracle/compare/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/oracle/compare/source?a=chainlink%3A0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70&b=pyth%3A0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace&chain=base"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/oracle/compare?a=chainlink%3A0x71041dddad3595f9ced3dccfbe3d1f4b0a16bb70&b=pyth%3A0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace&chain=base"
+```

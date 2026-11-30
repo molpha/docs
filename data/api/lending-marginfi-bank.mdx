@@ -1,0 +1,21 @@
+---
+title: "marginfi bank totals and rates"
+sidebarTitle: "marginfi bank totals and rates"
+openapi: "data-openapi.json GET /v1/data/lending/marginfi/bank"
+---
+
+Template `lending.marginfi.bank@1` · Lending · totals and utilization · reads Solana
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/marginfi/bank` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/marginfi/bank/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/marginfi/bank/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/marginfi/bank/source?bank=2s37akK2eyBbp8DZgCm7RtsaEz8eJP3Nxd4urLHQv7yB&chain=solana"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/marginfi/bank?bank=2s37akK2eyBbp8DZgCm7RtsaEz8eJP3Nxd4urLHQv7yB&chain=solana"
+```

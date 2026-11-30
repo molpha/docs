@@ -1,43 +1,97 @@
 ---
 title: "Deployments"
-description: "Program ID, verifier addresses and service endpoints for each network."
+description: "Program ID, verifier addresses, gateway identity and service endpoints of the current release."
 ---
 
-Molpha runs on Solana devnet with verifiers on EVM and Starknet testnets. All contracts are pre-audit: don't secure real value with them.
+Molpha runs on Solana devnet, with verifiers on five EVM testnets and Starknet Sepolia. This page lists the release that went live on 2026-11-30. All contracts are pre-audit: don't secure real value with them.
 
-## Contracts
+## Solana
 
-| Chain | Network | Address |
-| --- | --- | --- |
-| Solana | Devnet | `MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs` |
-| Ethereum | Sepolia | `0xA6e49A3A1caf3E110cC04765B934C8FF118C2568` |
-| Arbitrum | Sepolia | `0xA6e49A3A1caf3E110cC04765B934C8FF118C2568` |
-| Avalanche | Fuji | `0xA6e49A3A1caf3E110cC04765B934C8FF118C2568` |
-| BNB Chain | Testnet | `0xA6e49A3A1caf3E110cC04765B934C8FF118C2568` |
-| Starknet | Sepolia | `0x032b9f47f12189668b94a5d62fb7d60f968ed0dbaf22090649d1d7a91d79cc38` |
+| Item | Value |
+| --- | --- |
+| Network | Solana devnet |
+| Program ID | `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` |
+| USDC mint (devnet) | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` |
+| Registry | Version `5`: 5 nodes in slots `0` to `4`, redundancy buffer `2` |
+| Minimum quorum | `3` (the protocol `min_signers`) |
 
-The EVM verifier is deployed with CREATE2, so it has the same address on every EVM network. The SDK exports these addresses, and the MCP `get_capabilities` tool returns them.
+The program holds the canonical node registry, subscriptions and `Feed` accounts. See [Solana program](/protocol/solana-program).
+
+## EVM verifier
+
+The EVM verifier is deployed with CREATE2, so it has the same address on every chain.
+
+| Chain | Chain ID | Address |
+| --- | ---: | --- |
+| Ethereum Sepolia | `11155111` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` |
+| Arbitrum Sepolia | `421614` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` |
+| Base Sepolia | `84532` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` |
+| Avalanche Fuji | `43113` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` |
+| BNB Smart Chain testnet | `97` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` |
+
+Every chain holds registry version `5` with the same 5 nodes in the same slots as Solana. The owner, who adds and removes nodes, is `0x6c6bCc50dDAA6884125e1060DCd6363F8866380A`. The canonical record is `deployments.json` and `src/consumer/MolphaAddresses.sol` in [`molpha/evm-verifier`](https://github.com/molpha/evm-verifier) (`dev` branch).
+
+## Starknet verifier
+
+| Network | Address |
+| --- | --- |
+| Starknet Sepolia | `0x0134f5bf69aac953b62b3589f87f771c723f310c3c367af7cf1c86b048b764b4` |
+
+It holds registry version `5` with the same 5 nodes in the same slots. The protocol admin is `0x03fbb0ddb4113304c040d9e9f7f0b2cbc42ab09bc1837896b96038fd9fb5b63d`.
+
+<Note>
+On 2026-11-30 one round was verified with result `OK` on all five EVM chains, on Starknet Sepolia and through `submit_attestation` on Solana.
+</Note>
+
+## Gateway
+
+| Item | Value |
+| --- | --- |
+| URL | `https://gateway.molpha.io` |
+| Gateway authority | `7FfnjZNWMm6EDcDsQQwaPokaC2zLcgzTVG19fqCzqZjA` |
+| Gateway PDA | `DxqACKyK2jNkXZeDqf1mqZDyhz3cVs7oQY6FaPEL4Ebd` |
+
+`GET /v1/info` returns the authority, the PDA and the program ID, and `GET /v1/nodes` returns the registry version and node set. See [Gateway API](/gateways/overview).
 
 ## Services
 
 | Service | Endpoint |
 | --- | --- |
-| Gateway (Solana devnet) | `https://gateway.molpha.io` |
+| Gateway | `https://gateway.molpha.io` |
+| Round archive (read service) | `https://indexer.molpha.io` |
+| Web app | `https://app.molpha.io` |
 | Hosted MCP server | `https://mcp.molpha.io/mcp` |
+
+The round archive keeps a record of every round the gateway ran, signed or failed. It is an explorer feed, not a verifier: verify the attestation yourself before you rely on it.
 
 ## Packages
 
 | Package | Install |
 | --- | --- |
-| TypeScript SDK, `0.3.0-dev` (source format; `latest` is `0.2.0`) | `npm install @molpha/sdk@dev @anchor-lang/core bn.js` ([npm](https://www.npmjs.com/package/@molpha/sdk)) |
+| TypeScript SDK `0.3.0` | `npm install @molpha/sdk @anchor-lang/core bn.js` ([npm](https://www.npmjs.com/package/@molpha/sdk)). The two peer dependencies are only needed for the Solana path. |
 | MCP server | `npx -y @molpha/mcp` ([npm](https://www.npmjs.com/package/@molpha/mcp)) |
-| Rust verifier, `0.3.0` | `molpha-verifier = "0.3.0"` ([crates.io](https://crates.io/crates/molpha-verifier)) |
-| EVM verifier | `forge install molpha/evm-verifier@chivchyn` ([GitHub](https://github.com/molpha/evm-verifier)) |
-| Starknet verifier | Scarb git dependency, tag `chivchyn` ([GitHub](https://github.com/molpha/starknet-verifier)) |
+| Rust verifier `0.4.0` | `molpha-verifier = "0.4.0"` ([crates.io](https://crates.io/crates/molpha-verifier)). Its `solana` feature is bound to the program ID above. |
+| EVM verifier | `forge install molpha/evm-verifier@b92daa63b832c52ba1d040ee93c61ea10e4dd0d1` ([GitHub](https://github.com/molpha/evm-verifier)) |
+| Starknet verifier | Scarb git dependency, `rev = "2fd38d60e373168eceee60aac3d54be28410408c"` ([GitHub](https://github.com/molpha/starknet-verifier)) |
+
+The SDK's default (`latest`) build carries the addresses on this page: `MOLPHA_PROGRAM_ID`, `MOLPHA_VERIFIER_ADDRESS` (from `@molpha/sdk/evm`) and `MOLPHA_VERIFIER_STARKNET_SEPOLIA` (from `@molpha/sdk/starknet`). The verifier repositories have no release tag for this deployment yet, so pin the commits above. The older `chivchyn` tag in both repositories predates these verifiers.
+
+## Deprecated
+
+These addresses belong to earlier releases. Do not use them: they are not maintained, and their registries do not follow the current node set.
+
+| Chain | Address | Replaced because |
+| --- | --- | --- |
+| Solana devnet | `MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs` | Replaced by `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` |
+| Sepolia, Arbitrum Sepolia, Fuji, BNB testnet | `0xA6e49A3A1caf3E110cC04765B934C8FF118C2568` | Checked committee selection in `verify` and moved nodes between slots on removal |
+| Sepolia, Fuji | `0xE1fd792b7E54e0C8F0Cd1c8055E446ff36d233eB` | Pre-`Attestation` interface |
+| Starknet Sepolia | `0x032b9f47f12189668b94a5d62fb7d60f968ed0dbaf22090649d1d7a91d79cc38` | Earlier verifier, replaced by the stable-slots verifier |
 
 ## Network status
 
 - **Node set.** Nodes are run by independent operators admitted by the protocol authority. Each posts a USDC deposit and can be slashed with on-chain evidence.
+- **Provider signers.** The program supports them, but none is registered on this deployment yet.
+- **Registry mirrors.** EVM and Starknet copy the Solana node set by hand; nothing syncs them. See [Registry versions](/concepts/registry-versions#how-evm-and-starknet-mirror-solana).
 - **Audit.** No external audit has been completed. Mainnet follows the audit.
 - **Service level.** Devnet has no uptime guarantee, and addresses can change between releases.
 

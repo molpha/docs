@@ -1,0 +1,27 @@
+---
+title: "BLS series value"
+sidebarTitle: "BLS series value"
+openapi: "data-openapi.json GET /v1/data/macro/bls"
+---
+
+Template `macro.bls@1` · Reference data · U.S. labor and price statistics · reads Web API
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/macro/bls` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/macro/bls/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/macro/bls/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/macro/bls/source?period=M09&series=CUUR0000SA0&year=2026"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/macro/bls?period=M09&series=CUUR0000SA0&year=2026"
+```
+
+<Note>
+  Carry these notices when you show or pass the value on:
+
+  - Source: U.S. Bureau of Labor Statistics (BLS Public Data API). BLS.gov cannot vouch for the data or analyses derived from these data after the data have been retrieved from BLS.gov.
+</Note>

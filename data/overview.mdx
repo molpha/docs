@@ -1,96 +1,157 @@
 ---
 title: "Molpha Data"
 sidebarTitle: "Overview"
-description: "On-chain data as ready-made Molpha sources: token supply, pool prices, LST rates, lending rates, health factors and more, read unsigned or threshold-signed."
+description: "Ready-made Molpha sources for on-chain and public reference data, served by the gateway: pick a template, pass its parameters, get a threshold-signed value."
 ---
 
+Molpha Data is a catalog of **templates** served by the gateway under `/v1/data`. A template turns a few parameters
+(a chain, a token, a pool, a wallet, a date) into a complete Molpha [source](/concepts/feeds), so a common value
+needs no hand-written source. Each template has its own route. A `GET` on it runs a round on the template's source
+and returns the threshold-signed value, paid with x402 or with your subscription.
+
 <Note>
-  Preview. The hosted service at `data.molpha.io` is not live yet; this section describes the API it will serve.
-  Molpha Data runs against Molpha's testnet: signed reads are signed by testnet nodes that read **mainnet** chains
-  (Ethereum, Base, Solana, Starknet). Say so wherever a signed value is shown.
+  This release runs on Solana devnet. The nodes that sign Molpha Data values read the chains listed by
+  `GET /v1/data/chains`, mainnets included (Ethereum, Base, Arbitrum, Solana, Starknet and others). A value read from a
+  mainnet is signed by the devnet node set: say so wherever you show it.
 </Note>
 
-Molpha Data is a catalog of **templates**. A template turns a few parameters (a chain, a pool, a token, a wallet)
-into a complete Molpha source, so a common on-chain value needs no hand-written source. The same template can be
-read two ways:
+## How a template becomes a signed value
 
-| Mode | What you get | Use it to |
+1. **Template and parameters.** For example `token.supply` with `chain=ethereum` and `token=0xa0b8…eb48` (USDC).
+2. **Source.** The gateway expands them into a source document. Facts the template needs from chain, such as a
+   token's decimals or a pool's tokens, are read once by two nodes that must agree, and written into the source as
+   constants. The gateway itself reads no chain and fetches no URL.
+3. **Source ID.** `sourceId` is the keccak256 of the source's canonical bytes, as for any source. The same template,
+   version and parameters give the same source, so the same feed, as long as the facts on chain do not change.
+4. **Round.** The source goes to the gateway's execute route, `POST /v1/x402/execute` or `POST /v1/round/execute`,
+   exactly as if you had posted it yourself. The answer is the execute route's own: a signed attestation you
+   [verify](/verifiers/overview) like any other.
+
+A change to what a template builds ships as a new template version (`token.supply@1`, `dex.pool.price@2`), so the
+sources of a version stay the same.
+
+## Routes
+
+Base URL: `https://gateway.molpha.io`. `GET /v1/info` reports `data: true` when a gateway serves Molpha Data.
+
+| Route | What it does | Cost |
 | --- | --- | --- |
-| **Unsigned** (`attest=false`, the default) | The service's own read of the chain: the value, the source it read, the blocks it pinned | Decide: show a price, run a check, explore |
-| **Signed** (`attest=true`) | A round of the same source, threshold-signed by the Molpha nodes, plus verifier arguments for Solana, EVM and Starknet | Settle: put the value in a contract |
+| `GET /v1/data/chains` | The chains templates may read here, and what the `final` and `fast` finality profiles resolve to | Free |
+| `GET /v1/data/catalog` | Every template: parameters, return type, caveats, notices, chains. Filters: `chain`, `class` | Free |
+| `GET /v1/data/catalog/{templateId}` | One template, with or without its version (`token.supply` or `token.supply@1`) | Free |
+| `GET /v1/data/<template>` | The signed value. The template ID with each dot a slash: `token.supply` is `/v1/data/token/supply` | One round |
+| `GET /v1/data/<template>/source` | The source the parameters build and its `sourceId`. Nothing is signed | Free, rate-limited |
+| `GET /v1/data/<template>/dry-run` | The source run once on one node, unsigned. Status only, never the value | Free, rate-limited |
+| `POST /v1/data/derive` | `{template, params}` or `{source}` in the body: the same answer as `/source` | Free, rate-limited |
+| `POST /v1/data/dry-run` | The same answer as `<template>/dry-run`, for a template or a raw source | Free, rate-limited |
+| `GET /v1/data/openapi.json` | An OpenAPI 3.1 document with one operation per template route, generated from this gateway's catalog | Free |
 
-Both return the same envelope, so you can decide on one and settle on the other. A signed read is a fresh round, so
-its value can differ from an earlier unsigned one.
+A template's parameters are query parameters of the same names. The value route also takes `signaturesRequired`
+(default 3). The [API reference](/data/api/list-templates) has every route with its parameters.
 
-## Base URL
+## Try it
 
-| Network | URL |
+```bash
+# What can I read?
+curl "https://gateway.molpha.io/v1/data/catalog?class=token"
+
+# Which source does this build, and what is its ID? (free)
+curl "https://gateway.molpha.io/v1/data/token/supply/source?chain=ethereum&token=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+
+# Does it run on a node now? (free; status only)
+curl "https://gateway.molpha.io/v1/data/token/supply/dry-run?chain=ethereum&token=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+
+# The signed value. Without a session the answer is 402 with the x402 quote.
+curl -i "https://gateway.molpha.io/v1/data/token/supply?chain=ethereum&token=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+```
+
+[Signed reads](/data/signed-reads) covers paying for the round, the response and verification.
+
+## The `/source` answer
+
+`/source` and `POST /v1/data/derive` return:
+
+| Field | Meaning |
 | --- | --- |
-| Testnet | `https://data.molpha.io` |
+| `sourceId` | keccak256 of `canonical`: the feed's identity, the value every verifier checks against |
+| `source` | The source document |
+| `canonical` | Its canonical JSON text (sorted keys, no whitespace, every number a string) |
+| `mode` | `exact` or `tolerance` (the source has an `aggregation` block) |
+| `template`, `params`, `chain` | The template with its version, the normalized parameters (defaults filled in, the chain as a CAIP-2 ID) |
+| `facts` | What was read from chain to build the source, such as `decimals` |
+| `layout` | For a snapshot template: the fields of the signed preimage (name, offset, length, type) |
 
-The API is described by [`data-openapi.json`](/data/api/read) (also served at `GET /v1/openapi.json`).
+Re-hash `canonical` (or parse `source` with the SDK's `parseSource` and compare `idHex`) before you trust
+`sourceId`. `<template>/dry-run` adds `dryRun`: `status` (`ok` or `failed`), and per input whether it was read, the
+block it was pinned to, the upstream's HTTP status on a refusal, the decoded fields' names and types, and on a
+failure the `stage` and `input` it stopped at.
 
-## Read a value
+## Chains and finality
 
-<CodeGroup>
+Every chain template takes `chain` (an alias such as `ethereum`, or a CAIP-2 ID such as `eip155:1`) and
+`finality`: `final` (the default), `fast`, or a raw mode (`finalized`, `safe` and `confirmations:<n>` on EVM and
+Starknet, `confirmed` on Solana). Finality is part of the source, so `final` and `fast` reads of the same value are
+two feeds. On this gateway the profiles resolve to:
 
-```bash curl
-curl "https://data.molpha.io/v1/ethereum/pools/0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640/price?invert=true"
+| Chain | Alias | `final` | `fast` |
+| --- | --- | --- | --- |
+| Ethereum `eip155:1` | `ethereum` | finalized, about 20 minutes behind | 3 confirmations |
+| Ethereum Sepolia `eip155:11155111` | `sepolia` | finalized, about 20 minutes behind | 3 confirmations |
+| Arbitrum One `eip155:42161` | `arbitrum` | 60 confirmations | 36 confirmations |
+| Base `eip155:8453` | `base` | 60 confirmations | 18 confirmations |
+| Base Sepolia `eip155:84532` | `base-sepolia` | 60 confirmations | 18 confirmations |
+| BNB Smart Chain `eip155:56` | `bnb` | finalized | finalized |
+| HyperEVM `eip155:999` | `hyperevm` | 60 confirmations | 36 confirmations |
+| Polygon PoS `eip155:137` | | finalized | finalized |
+| Monad `eip155:143` | | finalized | finalized |
+| Solana `solana:5eykt4Us…` | `solana` | `finalized` commitment | `confirmed` commitment |
+| Solana devnet `solana:EtWTRABZ…` | `solana-devnet` | `finalized` commitment | `confirmed` commitment |
+| Starknet `starknet:SN_MAIN` | `starknet` | 100 confirmations | 6 confirmations |
+| Starknet Sepolia `starknet:SN_SEPOLIA` | `starknet-sepolia` | 100 confirmations | 6 confirmations |
+
+`GET /v1/data/chains` is the authority: it lists the chains this gateway serves and the exact lag of each profile.
+Templates over a web API (reference rates, Hyperliquid) take no `chain` or `finality`.
+
+## Limits
+
+- `/source`, `/dry-run`, `POST /v1/data/derive` and `POST /v1/data/dry-run` are limited per client address (`429`
+  with `Retry-After`) and in total (`503` with `Retry-After`). A derived source is kept for 10 minutes per template
+  and parameters, so repeating a request in that window does not read the facts again and, on the value route, does
+  not count against the per-address limit.
+- The value route is a round: the gateway's own admission and per-consumer limits apply (`429`, `503`), and one
+  consumer gets one round per feed per 100 ms tick (`409`). See [Signed reads](/data/signed-reads).
+- Discovery routes (`chains`, `catalog`, `openapi.json`) are cacheable for 60 seconds.
+
+## Errors
+
+Failures before a round use the Molpha Data error body:
+
+```json
+{ "error": { "code": "PARAM_INVALID", "message": "token.supply: chain: unknown chain \"nochain\"" } }
 ```
 
-```ts SDK
-import { MolphaDataClient } from "@molpha/sdk/data";
+`stage` and `input` are added when a fact read or a dry-run stopped at a known point.
 
-const data = new MolphaDataClient();
-const env = await data.read({
-  template: "dex.pool.price",
-  params: { chain: "ethereum", pool: "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640", invert: "true" },
-});
-console.log(env.data.value, env.facts?.quote);
-```
-
-</CodeGroup>
-
-Every template has a typed endpoint (`/v1/{chain}/pools/{pool}/price` above) and can also be read by id with
-`POST /v1/read`. [The template catalog](/data/templates) lists them all.
-
-## The envelope
-
-| Field | Meaning | Signed? |
+| HTTP | `code` | When |
 | --- | --- | --- |
-| `template`, `params`, `facts` | The template, the normalized parameters, and what the template read when it built the source (decimals, pool tokens) | No |
-| `data` | `value` (rendered), `encoded` (the 32 bytes a node signs), `type`, `decimals` | `encoded` is |
-| `source` | `sourceId` and `config`: the canonical source document. `sourceId` is the keccak256 of its canonical bytes, so anyone can check exactly what was read | Yes, by ID |
-| `read` | `chain`, `timestampMs`, pinned `blocks`, `finality`, `observedAt`, `cached` | No |
-| `attestation`, `signature` | The signed artifact, unchanged from the gateway | Yes |
-| `verifierArgs`, `round` | Calldata for each chain's verifier, the round ID and how it was paid | No |
-| `payload`, `layout`, `fields` | For a snapshot: the signed preimage, its layout, and the service's decoding of it | `payload` is, as keccak256 |
+| 400 | `BAD_REQUEST` | Malformed body, or a query parameter given more than once |
+| 400 | `PARAM_INVALID` | `signaturesRequired` is not a whole number from 1 to 255 |
+| 404 | `NOT_FOUND` | Unknown template |
+| 422 | `PARAM_INVALID` | A parameter is wrong, the template does not run on that chain, or the chain shows the parameter names something else (a token that is not a reserve, a pool of another kind) |
+| 422 | `SOURCE_INVALID` | A node refused the source |
+| 429 | `RATE_LIMITED` | Too many requests from this address; retry after `Retry-After` |
+| 503 | `RPC_UNAVAILABLE`, `NODES_DISAGREE`, `UNAVAILABLE` | No node could read a fact, the nodes read different facts, or no node could run the source now; retry after `Retry-After` |
 
-Re-hash `source.config` before you trust `sourceId`: the SDK's data client does it for you and refuses a source that
-does not match.
+Once the round starts, errors are the execute routes' own `{status, error}` body.
 
-## Finality
+## Agents
 
-Finality is part of the source, so it is part of the `sourceId`. Two profiles cover most uses:
-
-| Profile | Ethereum | Base | Starknet | Solana |
-| --- | --- | --- | --- | --- |
-| `final` (default) | `finalized` (about 20 minutes old) | 60 confirmations | 100 confirmations | `finalized` |
-| `fast` | 3 confirmations | 18 confirmations | 6 confirmations | `confirmed` |
-
-A raw mode (`finalized`, `safe`, `confirmations:<n>`, `confirmed`) is accepted too. `GET /v1/chains` reports what
-each profile resolves to on every served chain.
-
-## Limits and errors
-
-Unsigned reads are rate limited per client address; an API key (`X-API-Key`) gets a higher limit. All requests for
-one source in one second share a single read. Errors are `{"error": {code, message, stage?}}` with stable codes:
-`PARAM_INVALID` and `READ_FAILED` (422: the parameters name something else), `ASSERTION_FAILED` (424: the chain's
-data failed the source's own check), `RPC_UNAVAILABLE`, `ROUND_FAILED` and `BUSY` (503, with `Retry-After`), and for
-signed reads the gateway's answers mapped to `UNAUTHORIZED`, `SUBSCRIPTION_REFUSED`, `DUPLICATE_ROUND` and the
-unchanged x402 `402`. See [Signed reads](/data/signed-reads).
+For AI agents, the MCP server's data tools are described in [MCP tools](/mcp/tools).
 
 ## Not offered
 
-There is no USD: every price names its quote token. Events, transaction status, historical state and indexed
-statistics (volume, holders, OHLCV) are out of scope. The catalog lists what each template cannot do in its caveats.
+- No unsigned value: a dry-run reports whether a source runs and what it read, never the value. A value comes from a
+  signed round.
+- No USD conversion: a DEX price names its quote token.
+- Each template lists what it cannot do in its `caveats`, and the terms of its publisher in `notices`. Carry the
+  notices when you show or pass a value on.

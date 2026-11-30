@@ -6,6 +6,10 @@ description: "Use Molpha's hosted MCP server with your own wallet: no install, n
 
 `https://mcp.molpha.io/mcp` is the Molpha MCP server over HTTP. It is **keyless**: it holds no signer and accepts no private keys. Read tools work immediately, and anything that needs a signature comes back for your own wallet to sign.
 
+<Note>
+This page describes `@molpha/mcp` `0.2.0`, which offers 42 tools on the hosted server. The MCP handshake reports the version a server runs (`serverInfo.version`); an older server offers fewer tools and takes the retired `apiConfig` instead of `source`.
+</Note>
+
 ## Connect
 
 <CodeGroup>
@@ -21,12 +25,20 @@ claude mcp add --transport http molpha https://mcp.molpha.io/mcp
 { "servers": { "molpha": { "type": "http", "url": "https://mcp.molpha.io/mcp" } } }
 ```
 
-```sh Claude Desktop (via mcp-remote)
-npx -y mcp-remote https://mcp.molpha.io/mcp
+```json Claude Desktop (via mcp-remote)
+{ "mcpServers": { "molpha": { "command": "npx", "args": ["-y", "mcp-remote", "https://mcp.molpha.io/mcp"] } } }
 ```
 </CodeGroup>
 
+No headers, tokens or secrets are configured in the client: the URL is all there is. The agent also needs a wallet it can ask to sign: anything that can sign a UTF-8 message and sign a Solana transaction without broadcasting it.
+
+## Read tools
+
+These need no signature: `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `build_verifier_calldata`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`, and the [Molpha Data](/mcp/tools#molpha-data-tools) tools (`list_data_templates`, `read_data` and one tool per template).
+
 The server has no wallet of its own, so name the wallet you mean on reads: `submitter` for `describe_feed` and `get_latest_value`, `payer` for `get_x402_status`.
+
+To sign a Molpha Data value on the hosted server, take the `source` a data tool returns, or the one the gateway's `GET /v1/data/<template>/source` returns, and pass it unchanged to `execute_subscription_round` (after sign-in) or `prepare_x402_round`. `execute_data_round` is offered only by a [local server](/mcp/local) with a signer. The data tools need the Molpha Data service; see [Molpha Data tools](/mcp/tools#molpha-data-tools).
 
 ## What your wallet signs
 
@@ -44,7 +56,7 @@ No subscription and no sign-in: the payment is the authorization.
 
 <Steps>
   <Step title="Quote">
-    `get_x402_status({ signaturesRequired, payer })` returns the round price, the payee (the protocol treasury) and your USDC balance.
+    `get_x402_status({ signaturesRequired, payer })` returns the round price, the payee (the protocol treasury) and your USDC balance. On the current deployment a round at quorum 3 costs 0.10 USDC.
   </Step>
   <Step title="Prepare">
     `prepare_x402_round({ source, signaturesRequired, payer, chains, maxAge? })` returns an `unsignedTransaction` (a USDC transfer to the protocol treasury), a `summary` of the payment, and a `challenge`.
@@ -77,7 +89,7 @@ No subscription and no sign-in: the payment is the authorization.
   </Step>
 </Steps>
 
-A prepared payment is valid for about a minute; after that `execute_x402_round` answers `payment_expired` and you prepare again. One payment buys one round. Pricing and settlement are described in [x402 pay-per-request](/access-models/x402).
+A prepared payment is valid for about a minute; after that `execute_x402_round` answers `payment_expired` and you prepare again. One payment buys one round, even when the round fails after the gateway dispatched it. The server refuses to prepare a round priced above its per-round ceiling (`MOLPHA_X402_MAX_PRICE_USDC`, 1 USDC by default); set any daily limit in your wallet's own policy. Pricing and settlement are described in [x402 pay-per-request](/access-models/x402).
 
 ## Sign in with your wallet (SIWX)
 
@@ -88,7 +100,7 @@ Subscription rounds are authorized by a sign-in session. Your wallet signs one S
     `describe_access({ address, owner? })` returns the wallet's `role` (`owner`, `delegate` or `none`) and its limits. Run it first: a wallet with role `none` is refused only after it has signed.
   </Step>
   <Step title="Begin a session">
-    `begin_session({ address, owner? })` returns the `message` to sign, an opaque `challenge` and `expiresAt`. A [delegate](/access-models/delegates) passes its own address as `address` and the subscription owner as `owner`.
+    `begin_session({ address, owner? })` returns the `message` to sign, an opaque `challenge` and `expiresAt`. A [delegate](/access-models/delegates) passes its own address as `address` and the subscription owner as `owner`. The gateway must have sign-in sessions enabled (`sessionAuth: true` in `GET /v1/info`, as `gateway.molpha.io` does); otherwise the call answers `sessions_unavailable` and x402 rounds remain available.
   </Step>
   <Step title="Sign the message">
     Sign the exact UTF-8 bytes of `message` with your wallet's message-signing function (`signMessage`), not transaction signing. No prefix, no envelope, no trailing newline. Base58, base64 or hex signatures are accepted.
@@ -97,7 +109,7 @@ Subscription rounds are authorized by a sign-in session. Your wallet signs one S
     `complete_session({ challenge, signature })` returns a `sessionToken`, the `role` it carries and `expiresAt`.
   </Step>
   <Step title="Run rounds">
-    `execute_subscription_round({ sessionToken, source, signaturesRequired, chains })` returns the attestation and verifier arguments. Each call uses one round of the subscription's quota.
+    `execute_subscription_round({ sessionToken, source, signaturesRequired, chains })` returns the attestation and verifier arguments. Each call uses one round of the subscription's quota. `source` is a [source](/concepts/sources) document; a source the SDK rejects fails with `invalid_source` and the path of the offending field, before any request.
   </Step>
 </Steps>
 
@@ -107,17 +119,17 @@ Before returning a challenge, the server checks it against its own configuration
 gateway.molpha.io wants you to sign in with your Solana account:
 <your wallet address>
 
-Sign in to Molpha gateway <gateway PDA> as subscriber or delegate. This signature does not move funds.
+Sign in to Molpha gateway DxqACKyK2jNkXZeDqf1mqZDyhz3cVs7oQY6FaPEL4Ebd as subscriber or delegate. This signature does not move funds.
 
 URI: https://gateway.molpha.io/v1/session
 Version: 1
 Chain ID: EtWTRABZaYq6iMfeYKouRu166VU2xqa1
 Nonce: 5f3a9c0e7b1d4a26c8e0f1a2b3c4d5e6
-Issued At: 2026-10-07T12:00:00.000Z
-Expiration Time: 2026-10-07T12:05:00.000Z
+Issued At: 2026-12-01T12:00:00.000Z
+Expiration Time: 2026-12-01T12:05:00.000Z
 Resources:
-- molpha:program:<program id>
-- molpha:gateway:<gateway PDA>
+- molpha:program:MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB
+- molpha:gateway:DxqACKyK2jNkXZeDqf1mqZDyhz3cVs7oQY6FaPEL4Ebd
 - molpha:subscription:<subscription owner>
 ```
 
@@ -145,7 +157,7 @@ const signature = getBase58Decoder().decode(
 
 ## Publish to Solana
 
-`prepare_submit_attestation({ result, payer })` takes a round tool's output unchanged and returns an unsigned `submit_attestation` transaction. `payer` pays the fee and becomes the feed's submitter. Sign it, then broadcast it yourself or pass it to `send_signed_transaction({ challenge, signedTransaction })`.
+`prepare_submit_attestation({ result, payer })` takes a round tool's output unchanged and returns an unsigned `submit_attestation` transaction. `payer` pays the fee and becomes the feed's submitter. Sign it, then broadcast it yourself or pass it to `send_signed_transaction({ challenge, signedTransaction })`. `send_signed_transaction` sends only a transaction the server prepared; it is not a general relay.
 
 ## Errors
 
@@ -156,6 +168,10 @@ const signature = getBase58Decoder().decode(
 | `forbidden` | No active subscription, out of quota, or no delegate under that owner | Check `describe_access` |
 | `session_invalid` | Token unknown, expired or revoked | Sign in again |
 | `payment_expired`, `transaction_expired` | The prepared transaction lapsed (about a minute) | Prepare again |
-| `round_conflict` | You already have a round for this source and quorum in the current 100 ms tick | Wait at least 100 ms, then call again |
+| `round_conflict` | HTTP 409 after one automatic retry: you already have a round for this source and quorum in the current 100 ms tick. Nothing was reserved. | Wait at least 100 ms, then call again; it is a new round |
+| `source_failed` | The nodes ran the source and could not produce a value (a failed fetch, a false assertion) | Fix the source or wait for the upstream |
+| `round_timeout` | HTTP 503: the gateway is at capacity (nothing was reserved), or too few nodes completed the round | Wait, read state, then call again |
+| `payment_outcome_unknown` | A payment was sent and the answer never arrived | Look for the payment's memo in your USDC account before paying again |
+| `missing_config` | The deployment has no challenge secret, so the prepare tools are unavailable | Use another server, or report it to the operator |
 
 The full list is in the [tool reference](/mcp/tools#errors).

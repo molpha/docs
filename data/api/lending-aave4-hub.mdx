@@ -1,0 +1,21 @@
+---
+title: "Aave v4 Hub asset totals and rates"
+sidebarTitle: "Aave v4 Hub asset totals and rates"
+openapi: "data-openapi.json GET /v1/data/lending/aave4/hub"
+---
+
+Template `lending.aave4.hub@1` · Lending · totals and utilization · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/aave4/hub` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/aave4/hub/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/aave4/hub/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/aave4/hub/source?asset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&chain=ethereum&field=supplyRate&hub=core"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/aave4/hub?asset=0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48&chain=ethereum&field=supplyRate&hub=core"
+```

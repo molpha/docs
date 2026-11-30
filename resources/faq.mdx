@@ -25,7 +25,16 @@ x402 is the HTTP payment loop for pay-per-request rounds. The first request retu
 One external call: `(bool ok, uint8 code) = verifier.verify(attestation, maxAge); require(ok);`. `maxAge` is your staleness window in seconds (`0` disables the check). No inheritance, no interface to implement. See [EVM](/verifiers/evm).
 
 **Why does the same signature work on every chain?**
-The signed message contains no `chainId`, and every verifier (Solidity, Cairo, the Solana program) checks the identical domain-separated message with the identical selection and aggregation rules. Parity tests check that unmodified EVM-produced signatures verify on Starknet.
+The signed message contains no `chainId`, and every verifier (Solidity, Cairo, the Solana program) checks the identical domain-separated message against the same registry version. Parity tests check that unmodified EVM-produced signatures verify on Starknet.
+
+**Does the verifier check which nodes signed?**
+It checks that every signer bit names a live slot of the registry version and that enough of them signed. It does not check that they were the round's committee: any quorum of live nodes verifies. Signing a round a node was not asked to sign is slashable on Solana.
+
+**Why does an EVM or Starknet verifier answer `BAD_REGISTRY_VERSION`?**
+Its registry mirror does not have that version yet. The EVM and Starknet node sets are copies of the Solana registry, updated by hand after a change on Solana. See [Registry versions](/concepts/registry-versions).
+
+**Can I verify a provider-signed round on EVM or Starknet?**
+Not yet. Their registries hold no provider slots, so an attestation with a provider bit returns `BAD_QUORUM` there. Verify it on Solana.
 
 **Who keeps a Solana feed updated?**
 `submit_attestation` is permissionless — a gateway, a keeper or your own backend can push signed values. The program re-verifies the aggregate signature on every write, so the submitter doesn't affect trust in the value. Each submitter writes its own `Feed` account for a source and quorum (the submitter is part of the account address), so a reader must know which submitter's feed it consumes.
@@ -35,6 +44,30 @@ Partly. The Solana program's `submit_attestation` enforces a freshness window an
 
 **Can a source read on-chain data?**
 Yes. A source can read EVM and Starknet contract state and Solana accounts, alongside HTTP APIs. The nodes read a block derived from the round's time, so a value that changes on-chain can still be signed in exact mode. See [Chain data sources](/concepts/chains) for the supported chains and finality rules.
+
+**Why did the gateway answer HTTP 409?**
+You sent a second request for the same source and quorum within one 100 ms tick. Retry one full tick later. The retry is a new round: it spends another quota unit or another x402 payment.
+
+**How do I test a source without paying?**
+Preview it (`POST /v1/source/preview` fetches and evaluates it without signing), simulate its policy over inputs you supply (`POST /v1/source/simulate`, or the SDK's `simulateSource`), or use the MCP tools `derive_source_id`, `analyze_source` and `simulate_source`. See [Sources](/concepts/sources).
+
+**How do I tell a policy's fallback from a real value?**
+Compare the signed value with the source's fallback words (the SDK's `fallbackWords` and `readOutcome` do this). Never rely on the `reason` label in the response: it is not signed. See [Policies](/concepts/policies).
+
+**Why did my policy round return 503?**
+The policy concluded INCONCLUSIVE and the source declares no fallback, so the nodes refused to sign. Declare a fallback, or treat the refusal as "no value now". The SDK retries 503 up to `maxRetries`, and each retry is a new round.
+
+**Is a failed x402 round refunded?**
+There is nothing to refund: a round that fails after dispatch is voided and its payment is never settled, so no USDC moves. The same payment cannot be used for another round. See [x402](/access-models/x402).
+
+**How do I look up a round?**
+With its `roundId`: `GET https://indexer.molpha.io/v1/rounds/{roundId}`, or `https://app.molpha.io/rounds/{roundId}` in the browser. See [Round archive](/gateways/archive).
+
+**Does Molpha Data give me unsigned values?**
+No. A template route returns a signed value from a round; its dry-run reports only whether the source would succeed, never the value. See [Molpha Data](/data/overview).
+
+**Why did my `sourceId` change after upgrading the SDK?**
+`@molpha/sdk` 0.3.0 replaced `apiConfig` with the source format, so the same data has a new source document and a new ID. Feeds are keyed by `sourceId`, so a Solana feed written under the old ID is not updated by the new one.
 
 **Is Molpha Chainlink (AggregatorV3) compatible?**
 No, by design. Consumers call `verify()` directly with a self-contained attestation. There is no aggregator product.

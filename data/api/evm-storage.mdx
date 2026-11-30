@@ -1,5 +1,21 @@
 ---
 title: "Storage slot"
 sidebarTitle: "Storage slot"
-openapi: "data-openapi.json GET /v1/{chain}/accounts/{address}/storage/{slot}"
+openapi: "data-openapi.json GET /v1/data/evm/storage"
 ---
+
+Template `evm.storage@1` · Raw state · storage slot · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/evm/storage` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/evm/storage/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/evm/storage/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/evm/storage/source?address=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0&chain=ethereum&slot=0x0000000000000000000000000000000000000000000000000000000000000000"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/evm/storage?address=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0&chain=ethereum&slot=0x0000000000000000000000000000000000000000000000000000000000000000"
+```

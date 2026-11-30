@@ -1,5 +1,21 @@
 ---
 title: "Curve EMA price oracle"
 sidebarTitle: "Curve EMA price oracle"
-openapi: "data-openapi.json GET /v1/{chain}/curve/{pool}/price-oracle"
+openapi: "data-openapi.json GET /v1/data/curve/priceOracle"
 ---
+
+Template `curve.priceOracle@1` · DEX · on-chain TWAP and EMA · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/curve/priceOracle` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/curve/priceOracle/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/curve/priceOracle/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/curve/priceOracle/source?chain=ethereum&pool=0x21e27a5e5513d6e65c4f830167390997aa84843a"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/curve/priceOracle?chain=ethereum&pool=0x21e27a5e5513d6e65c4f830167390997aa84843a"
+```

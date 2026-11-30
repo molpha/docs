@@ -1,28 +1,45 @@
 ---
 title: "Registry versions"
-description: "The node set is versioned. Each attestation is verified against the snapshot it names, within that snapshot's lifetime."
+description: "The signer set is versioned. Each attestation is verified against the snapshot it names, within that snapshot's lifetime."
 ---
 
-This page explains how the node set is versioned, how long a version stays acceptable, and how each chain stores it. Read it if you verify attestations across node-set changes or index nodes yourself.
+This page explains how the signer set is versioned, how long a version stays acceptable, how each chain stores it, and how the EVM and Starknet registries follow Solana. Read it if you verify attestations across node-set changes or index nodes yourself.
 
-Every change to the node set or the redundancy buffer publishes a new snapshot and increments the registry version by one. A snapshot's node key set and redundancy buffer never change. Its metadata does change once when it is superseded: EVM and Starknet clear its latest flag, and Solana writes `grace_active_until` on the previous `Registry` account. Snapshots are never deleted.
+The Solana program holds the canonical registry. Every change to it publishes a new snapshot and increments the registry version by one. A snapshot's keys never change. Its metadata changes once, when it is superseded: Solana writes `grace_active_until` on the previous `Registry` account, and EVM and Starknet clear its latest flag. Snapshots are never deleted.
 
 ## Why versions matter
 
-An attestation's payload records the `registryVersion` it was signed under, and verification uses exactly that snapshot's keys and redundancy buffer, even if newer versions exist. So:
+An attestation's payload records the `registryVersion` it was signed under, and verification uses exactly that snapshot's keys, even if newer versions exist. So:
 
-- A signature is checked against the node set that was active when it was signed.
+- A signature is checked against the keys that were registered when it was signed.
 - A round signed under an older version keeps verifying after the node set changes, as long as its timestamp is inside that version's window.
+
+## Stable slots
+
+Bit `i` of `signersBitmap` is slot `i` of the registry version the attestation names.
+
+- **A node keeps its slot** for as long as it is registered. Removing a node leaves a hole (an empty record on Solana, a zero key on EVM and Starknet); no other node moves.
+- **A new node takes the lowest hole**, or the slot after the last one when there is no hole.
+- **Trailing holes are trimmed**, so the last slot is always live.
+- **A set bit must name a live slot.** A bit past the last slot or on a hole fails verification on every chain.
+
+A slot can be reused by a later node, so read the node behind a slot from the version you are looking at.
+
+On Solana, bits `0` to `63` are node slots and bits `64` to `255` are provider slots (provider slot `p` is bit `64 + p`; slot `0`, bit `64`, is reserved). EVM and Starknet have node slots only.
 
 ## Version lifetime
 
 | Chain | A superseded version is accepted | Checked against | Error |
 | --- | --- | --- | --- |
 | EVM, Starknet | Until 60 seconds after its successor activates | Payload `timestamp / 1000` | `R_VERSION_EXPIRED` |
-| Solana `submit_attestation` | Until `max_settlement_delay_seconds` (at most 7 days) after it was replaced | Cluster time | `RegistryNotActive` |
+| Solana `submit_attestation` | Until `max_settlement_delay_seconds` (at most 7 days) after it was replaced | Cluster time, and the round's `timestamp / 1000` | `RegistryNotActive` |
 | Solana `submit_ticket` | If it was active at the round's own time | Payload `timestamp / 1000` | `RegistryNotActive` |
 
+All activation times are unix **seconds**. Attestation timestamps are milliseconds, so every chain compares `timestamp / 1000`.
+
 On EVM and Starknet, each version activates at the block timestamp of the transaction that published it; version `0`, the empty constructor snapshot, activates at `0`. Version `v` accepts payloads whose `timestamp / 1000` lies in `[activatesAt(v), activatesAt(v + 1) + 60]`. A payload before activation fails with `R_NOT_YET_ACTIVE`. The latest version has no upper bound. See [EVM result codes](/verifiers/evm#result-codes).
+
+On Solana, a version is active from its `active_from` (the cluster time it was published) until its `grace_active_until`, which is set to the replacement time plus `max_settlement_delay_seconds`. The current version has no end.
 
 Because the EVM and Starknet check uses the payload timestamp, a round stamped inside the window keeps verifying later, while a retired node set cannot sign for new timestamps.
 
@@ -30,32 +47,41 @@ Because the EVM and Starknet check uses the payload timestamp, a round stamped i
 The version window is not a replay or freshness window. With `maxAge = 0`, a valid attestation verifies any number of times, indefinitely. Pass a `maxAge` and track replay yourself; see the [consumer checklist](/verifiers/overview#consumer-checklist).
 </Warning>
 
-## EVM and Starknet storage
-
-Both registries cap the node set at 256 nodes (`MAX_NODES = 256`), matching the 256-bit signers bitmap, and use 0-based node indices: bit `i` is node index `i` of that version. Version `0` is the empty set.
-
-- **EVM.** Each snapshot's public keys, in index order, are one SSTORE2 blob. The contract keeps one packed entry per version (blob pointer, node count, redundancy buffer, activation time, latest flag) and one chained registry root per version.
-- **Starknet.** Keys live in per-`(version, index)` maps under one felt key (`slot = version · 2^32 + index`), plus one entry per version with node count, redundancy buffer, activation time and latest flag. Storage index `0` of each version holds the running plain-sum aggregate key; public index `i` sits at storage index `i + 1`.
-
-### Changes
-
-| Change | Function | Effect |
-| --- | --- | --- |
-| Add | `addNode` / `add_node` | Appends the node at index `nodeCount`. Requires a [proof of possession](/protocol/cryptography#proof-of-possession) |
-| Remove | `removeNode(node, index)` / `remove_node(node, index)` | Swap-and-pop: the last node moves into the freed index. The caller passes the node's index as a witness |
-| Redundancy buffer | `setRedundancyBuffer` / `set_redundancy_buffer` | Same key set, new buffer |
-
-On Starknet the stored aggregate is updated by adding or subtracting the changed key. A node address is in one of three states: never registered, active or retired. A retired address cannot be registered again.
-
-<Warning>
-Removal changes node indices. Do not cache an index across versions. On EVM, derive it from `LogNodeAdded` and `LogNodeRemoved` (on removal, the last node moves to the removed node's `oldIndex` unless the removed node was last). On Starknet, `get_node_index` returns the current index; check `is_node` first, because an unregistered address also returns `0`.
-</Warning>
-
 ## Solana storage
 
 - `RegistryState` (`["molpha_registry"]`) points at the current version.
-- Each version is its own `Registry` account (`["molpha_registry", version_u32_le]`) with the ordered `Node` addresses (at most 256), node count, redundancy buffer (1 to 8), `active_from` and `grace_active_until`.
-- Signing keys live in per-operator `Node` accounts (`["molpha_node", node_owner]`), not in the snapshot. Bit `i` refers to `registry.nodes[i]`.
+- Each version is its own `Registry` account (`["molpha_registry", version_u32_le]`): 32 bytes of discriminator and header (`grace_active_until`, `active_from`, version, node and provider slot counts, redundancy buffer, bump), then one 96-byte record per slot, `(account, x, y)`. Node records come first, then provider records. Holes count as slots.
+- The record holds the signing key the member had when the version was published. Verification reads keys from the version, so `submit_attestation` and `submit_ticket` take no `Node` accounts.
+- `Node` accounts (`["molpha_node", node_owner]`) hold each node's current key, endpoint, status, deposit and rewards.
+- At most 64 nodes and 192 provider slots; the account is sized to its records. A version of more than 106 records needs `extend_registry` calls before the instruction that publishes it.
 - Version `0` is the empty genesis snapshot.
 
-`register_node`, `deactivate_node`, `reinstate_node`, `update_registry_policy` and `slash_offence` each publish the next version. Removal is swap-remove, so positions change between versions. See [Solana program](/protocol/solana-program#main-instructions).
+`register_node`, `deactivate_node`, `reinstate_node`, `rotate_node_key`, `update_registry_policy` and a successful `slash_offence` each publish the next version. `register_node` also admits provider signers. A key rotation keeps the node in its slot with the new key. See [Solana program](/protocol/solana-program#main-instructions).
+
+The redundancy buffer (1 to 8) is a Solana setting. It sizes the round's committee and bounds how many node signers `submit_attestation` accepts; EVM and Starknet have none.
+
+## EVM and Starknet storage
+
+Both registries cap the table at 256 slots (`MAX_NODES = 256`), matching the 256-bit signers bitmap. Version `0` is the empty set.
+
+- **EVM.** Each snapshot's public keys, in slot order, are one SSTORE2 blob; a hole is the zero point. The contract keeps one packed entry per version (blob pointer, slot count, activation time, latest flag) and one chained registry root per version.
+- **Starknet.** Keys live in per-`(version, index)` maps under one felt key (`slot = version · 2^32 + index`), plus one entry per version with slot count, activation time and latest flag. Storage index `0` of each version holds the running plain-sum aggregate key; public slot `i` sits at storage index `i + 1`.
+
+| Change | Function | Effect |
+| --- | --- | --- |
+| Add | `addNode` / `add_node` | Puts the node in the lowest hole, or after the last slot. Requires a [proof of possession](/protocol/cryptography#proof-of-possession) |
+| Remove | `removeNode(node, index)` / `remove_node(node, index)` | The node's slot becomes a hole; trailing holes are trimmed. The caller passes the node's slot as a witness |
+
+A node address (the Ethereum-style address of its key) is in one of three states: never registered, active or retired. A retired address cannot be registered again. `LogNodeAdded` and `LogNodeRemoved` on EVM report the slot; on Starknet, `get_node_index` returns it (check `is_node` first, because an unregistered address also returns `0`).
+
+## How EVM and Starknet mirror Solana
+
+Each EVM and Starknet verifier has an owner (the protocol admin) who copies the Solana node set into it. Nothing syncs them automatically.
+
+- The owner calls `addNode` / `add_node` for each Solana node, in Solana slot order, so every node lands in the same slot it has on Solana. Starting from the empty version `0`, five additions produce version `5` with slots `0` to `4`, the same as Solana's version `5`.
+- A change on Solana is replayed by hand. Until the owner replays it, rounds signed under the new Solana version fail with `R_BAD_REGISTRY_VERSION` on that chain.
+- Only additions and removals have a counterpart. A Solana change without one (a redundancy-buffer change, a key rotation, a reinstated node, a provider registration) publishes a version these verifiers cannot reproduce under the same number with the same keys.
+
+<Warning>
+Check that the verifier you call holds the registry version your attestation names, with the same keys: `getRegistryVersion()` on EVM, `get_registry_version()` on Starknet, and `GET /v1/nodes` on the gateway for the version rounds are signed under. Current values are on [Deployments](/verifiers/deployments).
+</Warning>

@@ -3,3 +3,15 @@ title: "x402 payment destination and quote"
 sidebarTitle: x402 status
 openapi: "gateway-openapi.yaml GET /v1/x402/status"
 ---
+
+Returns where an x402 payment must go and what the next round costs. This response is not wrapped in a `{status, data}` envelope.
+
+| Field | Meaning |
+| --- | --- |
+| `payTo` | The protocol treasury: the `ProtocolConfig` PDA, the `payTo` of every x402 payment |
+| `treasuryAta` | The treasury's USDC token account, which receives the payment |
+| `quotedNextPrice` | Price of one round at the requested quorum, in USDC base units (6 decimals) |
+| `gateway`, `authority` | This gateway's PDA and authority |
+| `pendingTickets` | This gateway's served rounds still waiting for ticket submission |
+
+`signatures_required` defaults to the protocol minimum and must lie between it and the current node count (`400` otherwise). On devnet at quorum 3 the quote is `100000` (0.10 USDC). The gateway holds no funds.

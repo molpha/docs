@@ -1,26 +1,87 @@
 ---
 title: "MCP tool reference"
 sidebarTitle: "Tool reference"
-description: "Inputs, outputs, providers, paid sources and error codes for every Molpha MCP tool."
+description: "Every tool of the Molpha MCP server 0.2.0: inputs, outputs, Molpha Data tools, providers, paid sources and error codes."
 ---
 
-Every tool declares an `outputSchema`, returns `structuredContent` (with the same JSON in a text block), and carries MCP annotations so clients can decide what needs confirmation. Which tools a server offers depends on how it runs: see [Choose an integration](/mcp/overview#choose-an-integration).
+Every tool declares an `outputSchema`, returns `structuredContent` (with the same JSON in a text block), and carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients can decide what needs confirmation. If a result ever fails its own schema, the tool still returns it in full, flagged as an error, so a paid round's signed artifact is never dropped.
+
+Which tools a server offers depends on how it runs:
+
+| Server | Tools |
+| --- | --- |
+| [Hosted](/mcp/hosted) (`mcp.molpha.io`) | 42: the 35 read tools and the 7 hosted signing-flow tools |
+| [Local](/mcp/local) with a signer (`live` or `dry-run`) | 39: the 35 read tools, `execute_subscription_round`, `execute_x402_round`, `submit_attestation` and `execute_data_round` |
+| Local without a signer (`read-only`) | 35: the read tools |
+
+`execute_subscription_round` and `execute_x402_round` exist on both servers but take different inputs: on the hosted server they complete a sign-in or a prepared payment. `submit_attestation` and `execute_data_round` are local only; `begin_session`, `complete_session`, `prepare_x402_round`, `prepare_submit_attestation` and `send_signed_transaction` are hosted only.
 
 ## Read tools
 
+Offered by every server. None of them signs or spends.
+
 | Tool | Key inputs | Returns |
 | --- | --- | --- |
-| `get_capabilities` | — | `runLevel`, program ID, registry version, nodes, gateways, chains, verifier addresses, x402 caps, source-payment policy |
-| `derive_source_id` | `source`, `rejectNonDeterministic?` | `sourceId`, the `canonicalJson` it hashes, determinism warnings. Runs locally. |
-| `describe_feed` | `sourceId` or `source`, `signaturesRequired`, `submitter` | The Solana `Feed` (or `null` before the first submit) and the wallet's subscription status |
-| `get_latest_value` | `sourceId`, `signaturesRequired`, `submitter` | The latest stored value of a feed |
-| `describe_access` | `address`, `owner?` | `role` (`owner`, `delegate`, `none`), plan and delegate limits, whether it can request rounds |
-| `get_x402_status` | `signaturesRequired`, `payer` | Next round price, payee (protocol treasury), pending tickets, payer's USDC balance and remaining daily budget |
-| `build_verifier_calldata` | `attestation` (from a round result), `chain`, `maxAge?` | EVM or Starknet verifier address and `verify()` arguments. Calldata only: it verifies nothing. |
-| `list_providers`, `get_provider` | `provider`, `flow?`, `feed?` | Integrated data providers and their ready-made feeds |
-| `quote_source_payment` | `source`, `signaturesRequired` | Price of a paywalled source, the nodes that may fetch it, and the worst case |
+| `get_capabilities` | `includeAbi?` | `runLevel` and its reason, program ID, registry version, nodes, gateways and their authorities, chains, verifier addresses, the round tool for each payment path, x402 caps, source-payment policy |
+| `derive_source_id` | `source`, `rejectNonDeterministic?` | `sourceId`, `canonicalJson` (the exact preimage), `canonicalSource`, the declared `output` and `determinismWarnings`. Local: no network, no wallet. |
+| `analyze_source` | `source` | The SDK's static analysis: inputs (kind, chain, host), and for a [policy](/concepts/policies) its candidates and roles, combinator, independence, the INCONCLUSIVE reasons it can reach, the fallback words it can sign and whether a result can equal one, fetches per node, and warnings with their meaning. Local: no network. |
+| `simulate_source` | `source`, `inputs`, `timestampMs?` | The gateway's evaluation (`POST /v1/source/simulate`) over inputs you give: each candidate's qualification, the combined value, the outcome and reason, and the value nodes would sign, or the stage where the source refuses. Each input is a `body` (and `bodyHex?`), decoded `fields` (and `block?`), or an `error` (`fetch`, `decode`). Nothing is fetched, signed or charged; a private source is not simulated. |
+| `describe_feed` | `sourceId` or `source`, `signaturesRequired`, `submitter` | The Solana `Feed` (or `null` before the first submit) and the wallet's subscription status. With `source`, `valueEncoding` renders the stored value by its declared output. |
+| `get_latest_value` | `sourceId` or `source`, `signaturesRequired`, `submitter` | The latest stored value of a feed; with `source`, rendered by its declared output. |
+| `describe_access` | `address`, `owner?` | `role` (`owner`, `delegate`, `none`), plan and delegate limits, and whether the wallet can request rounds |
+| `get_x402_status` | `signaturesRequired?`, `payer` | Next round price (default quorum: the protocol minimum), payee (the protocol treasury), pending tickets, the payer's USDC balance and remaining daily budget |
+| `build_verifier_calldata` | `attestation` (from a round result), `chain`, `maxAge?`, `includeAbi?` | EVM or Starknet verifier address and `verify()` arguments. Calldata only: it verifies nothing. |
+| `list_providers` | — | The data providers the gateway integrates and the flows it serves for each |
+| `get_provider` | `provider`, `flow?`, `feed?` | One provider's flows, required aggregation, disclosure and ready-made feeds, each with a complete `source` and `sourceId` |
+| `quote_source_payment` | `source`, `signaturesRequired` | One unpaid request to a paywalled source: price per fetch, network, payee, the nodes that may fetch, the worst case, and whether this server would pay it |
+| Molpha Data tools | see [below](#molpha-data-tools) | `list_data_templates`, `read_data` and 21 template tools |
 
 On a local server with a signer, `submitter` and `payer` default to the server's wallet. On the hosted server, pass them.
+
+A source's format is described in [sources](/concepts/sources). Every key must be present and every number must be a string; a rejected source fails with `invalid_source` and `details.path` before anything is sent or paid.
+
+## Molpha Data tools
+
+[Molpha Data](/data/overview) templates turn a few parameters (a chain, a pool, a token) into a complete source. The read tools return the Molpha Data service's own unsigned read: the value, the full `source` it read and its read context. Each source the service returns is re-hashed and refused when it does not match its `sourceId`. Decide with an unsigned value; settle only with a signed one.
+
+| Tool | Template | Value |
+| --- | --- | --- |
+| `list_data_templates` | — | The catalog, with each template's parameters and tool name. Filters: `chain`, `class`. Falls back to this release's snapshot of the catalog when the service does not answer (`from: "snapshot"`). |
+| `read_data` | any | A template by id (`template`, `params`) or a raw `source`, unsigned |
+| `get_balance` | `account.balance@1` | A wallet's native or token balance |
+| `get_chain_head` | `chain.head@1` | The block or slot a source of this chain and finality reads at |
+| `get_curve_oracle_price` | `curve.priceOracle@1` | A Curve pool's EMA price oracle |
+| `get_pool_price` | `dex.pool.price@1` | A concentrated-liquidity pool's spot price |
+| `get_pool_reserve` | `dex.pool.reserves@1` | One side of a pool's reserves |
+| `get_pool_snapshot` | `dex.pool.snapshot@1` | A pool's state (price, tick, liquidity, fee) under one signature |
+| `get_pool_twap` | `dex.pool.twap@1` | Mean tick over a window, from the pool's own oracle |
+| `get_vault_share_price` | `erc4626.sharePrice@1` | Assets per ERC-4626 vault share |
+| `get_storage_slot` | `evm.storage@1` | One storage slot of a contract at the pinned block |
+| `get_aave_reserve` | `lending.aave.reserve@1` | An Aave v3 or Spark reserve's rate or index |
+| `get_aave_totals` | `lending.aave.totals@1` | An Aave v3 or Spark reserve's total supplied, borrowed, or utilization |
+| `get_morpho_market` | `lending.morpho.market@1` | A Morpho Blue market's totals or utilization |
+| `get_lst_rate` | `lst.rate@1` | A liquid staking token's exchange rate |
+| `compare_oracles` | `oracle.compare@1` | The deviation between two Chainlink or Pyth feeds, or whether they agree within a bound |
+| `get_aave_health_factor` | `position.aave.health@1` | An account's Aave v3 health factor |
+| `get_aave_liquidation_distance` | `position.aave.liquidationDistance@1` | How far collateral can fall before liquidation |
+| `get_morpho_health_factor` | `position.morpho.health@1` | A borrower's health on a Morpho Blue market |
+| `get_median_price` | `price.median@1` | The median price across two to four pools |
+| `reconcile_supply` | `supply.reconcile@1` | A token's lockbox balance less its bridged supply on other chains |
+| `get_token_snapshot` | `token.snapshot@1` | A token's supply and decimals (or a whole SPL mint) under one signature |
+| `get_token_supply` | `token.supply@1` | A token's total supply |
+
+Each template tool takes that template's parameters as its inputs; `list_data_templates` describes them. The tool set is fixed per release from a snapshot of the catalog, so a new template becomes a tool with a new MCP release; `read_data` reads any template by id.
+
+To sign a template:
+
+- **Local server with a signer:** `execute_data_round` takes the same `template` and `params` (or a `source`), plus `payment` (`subscription`, the default, or `x402`), `signaturesRequired` (default 3), `chains`, `autoSubmit`, `maxAge` and `dryRun`. The service derives the source, the server re-hashes it, and the round runs through `execute_subscription_round` or `execute_x402_round`, under their dry-run lock, caps and treasury checks. `round` in the result is that tool's output.
+- **Hosted server, or a local server without a signer:** take a read tool's `source` and pass it unchanged to a round tool.
+
+Signed values are signed by testnet nodes that read mainnet chains.
+
+<Note>
+The data tools call a standalone Molpha Data service at `MOLPHA_DATA_URL` (default `https://data.molpha.io`), which is not deployed. Until it is, the read tools and `execute_data_round` fail, and `list_data_templates` without a `chain` filter answers from its snapshot. The gateway serves the templates under `/v1/data` with a different API: to sign a template now, fetch its source from `GET /v1/data/<template>/source` (see [Molpha Data](/data/overview)), check it with `derive_source_id`, and pass it to a round tool.
+</Note>
 
 ## Round tools
 
@@ -28,15 +89,15 @@ On a local server with a signer, `submitter` and `payer` default to the server's
 
 | Input | Meaning |
 | --- | --- |
-| `source` | The source document. See [Source](/concepts/feeds#source). |
-| `signaturesRequired` | Quorum. Pass at least `3`, the network minimum. The schema default of `1` is rejected by the gateway. |
+| `source` | The [source](/concepts/sources) document. |
+| `signaturesRequired` | Quorum. Pass at least `3`, the network minimum. The schema default of `1` is rejected by the gateway. A tolerance source needs at least 3. |
 | `chains` | Required. One or more of `evm`, `starknet`, `solana`: the chains to build verifier arguments for. |
 | `sourceId` | Optional guard: the round is refused unless `source` derives to this value. |
-| `maxAge` | Optional freshness window in seconds, used in the verifier arguments. |
+| `maxAge` | Optional freshness window in seconds, used in the verifier arguments. Omitted or `0` means no freshness check, and the tool says so. |
 | `autoSubmit` | Local only. Also submit to Solana; requires `"solana"` in `chains`. |
 | `dryRun` | Local only. Preview without signing, paying or submitting. |
 
-`execute_subscription_round` also accepts `encryptSecrets` (local only) and `sourcePayment.maxSpendUsdc` for [paid sources](#providers-and-paid-sources). On the hosted server it takes a `sessionToken`, and x402 rounds go through `prepare_x402_round` first: see [Hosted MCP](/mcp/hosted).
+On a local server, `execute_subscription_round` also accepts `encryptSecrets` (values for `{{secret.<name>}}` placeholders) and `sourcePayment.maxSpendUsdc` for [paid sources](#providers-and-paid-sources). On the hosted server it takes a `sessionToken` (and an optional `gatewayEndpoint`), and x402 rounds go through `prepare_x402_round` first: see [Hosted MCP](/mcp/hosted).
 
 ### Output
 
@@ -44,58 +105,42 @@ On a local server with a signer, `submitter` and `payer` default to the server's
 | --- | --- |
 | `attestation.payload` | The signed payload: `value` (the signed 32 bytes, hex), `sourceId`, `registryVersion`, `signaturesRequired`, `timestamp` (unix ms) |
 | `attestation.signature` | `signature` (aggregate `s`), `commitment`, `signersBitmap` |
-| `value` | Decimal rendering of `attestation.payload.value`. Not signed on its own. |
+| `value` | `attestation.payload.value` rendered by the source's declared output. Not signed on its own. |
 | `fresh` | Whether the value was fetched in this round. Not signed. |
+| `valuePreimage` | `keccak256` outputs only: the bytes that hash to the signed value. Keep it: the gateway keeps no copy. |
+| `outcome`, `reason` | Policy sources only: `conclusive` or `fallback`, read from the signed value (a value among the source's fallback words is the fallback); `reason` comes from the gateway's label only when it also says fallback. |
 | `verifierArgs` | Ready-made arguments for each chain in `chains` |
 | `paymentReceipt` | x402 only: the settled USDC payment |
 | `submitted` | With `autoSubmit`: the Solana submit result, or the error. A failed submit keeps the signed artifact for a retry. |
 
-`attestation` has the same shape as in the gateway's round response. `submit_attestation` accepts this output unchanged, and `build_verifier_calldata` takes its `attestation`. Field meanings are explained in [Rounds and attestations](/concepts/attestations).
+`attestation` has the same shape as in the gateway's round response. `submit_attestation` and `prepare_submit_attestation` accept the output unchanged, and `build_verifier_calldata` takes its `attestation`. Field meanings are explained in [attestations](/concepts/attestations).
 
 ### Timing and retries
 
-Rounds run on a 100 ms tick ([round timing](/concepts/attestations#round-timing)). A second request for the same source and quorum inside one tick gets HTTP 409; the x402 and hosted subscription tools retry it once a tick later, then fail with `round_conflict`. Nothing else is retried automatically, because every retry is a new round that spends again.
+Rounds run on a fixed 100 ms tick ([round timing](/concepts/attestations#round-timing)). Requests for the same source and quorum inside one tick share a round, and one wallet gets at most one round per tick for a feed. A second request in the same tick gets HTTP 409. `execute_x402_round` and the hosted `execute_subscription_round` repeat it once, one tick plus 0 to 20 ms later (an x402 round resends the same, unspent payment), then fail with `round_conflict`. The local `execute_subscription_round` retries inside `@molpha/sdk`. Nothing else is retried automatically, because every retry is a new round that spends again; in particular, a paid x402 request is never resent after a 503.
 
 ## Write tools
 
 | Tool | Where | What it does |
 | --- | --- | --- |
-| `submit_attestation` | Local | Writes a round result to the signer's Solana `Feed`. Resubmitting the same result changes nothing: the program only accepts a newer timestamp. |
-| `prepare_submit_attestation` → `send_signed_transaction` | Hosted | The same write, signed by your wallet |
-| `prepare_x402_round` → `execute_x402_round` | Hosted | An x402 round paid by a USDC transfer your wallet signs |
-| `begin_session` → `complete_session` | Hosted | Sign in for subscription rounds |
+| `execute_subscription_round` | Both | A round paid from a subscription. Hosted: after `begin_session` → `complete_session`. |
+| `execute_x402_round` | Both | A round paid per request with x402. Hosted: after `prepare_x402_round`. |
+| `execute_data_round` | Local | A Molpha Data template signed through one of the round tools |
+| `submit_attestation` | Local | Writes a round result to the signer's Solana `Feed`. Resubmitting the same result changes nothing: the program only accepts a newer timestamp. Counts toward `MOLPHA_MAX_EXECUTES_PER_DAY`. |
+| `begin_session` → `complete_session` | Hosted | Sign in for subscription rounds (`address`, `owner?`, `gatewayEndpoint?`; then `challenge`, `signature`, `signatureEncoding?`) |
+| `prepare_x402_round` | Hosted | Quote and check a round, return an unsigned USDC transfer for `payer`, a `summary` and a `challenge` |
+| `prepare_submit_attestation` → `send_signed_transaction` | Hosted | The Solana write, signed by your wallet (`result`, `payer`; then `challenge`, `signedTransaction`) |
 
 ## Providers and paid sources
 
 A gateway can integrate data providers. A provider entry lists its access flows and **ready-made feeds**, each with a complete `source` and `sourceId`.
 
-- **`api_key` flow.** Molpha holds the provider key; you pay nothing extra and send nothing extra. Pass the feed's `source` unchanged to a round tool with `signaturesRequired` of at least 3. Any change moves the `sourceId` and is refused on the provider's host.
+- **`api_key` flow.** The gateway operator holds the provider key; you pay nothing extra and send nothing extra. Pass the feed's `source` unchanged to a round tool with `signaturesRequired` of at least 3 (provider feeds use median tolerance aggregation). Any change moves the `sourceId` and is refused on the provider's host.
 - **`x402` flow.** You pay the provider per node fetch. Call `quote_source_payment`, then `execute_subscription_round` with `sourcePayment: { maxSpendUsdc }`. The payer pays the source directly; Molpha never receives that payment, and it does not replace the payment for the round itself.
 
-Paying sources is off by default and local only. It needs `MOLPHA_SOURCE_PAYER_KEY` (an EVM key) and an allowlist in `MOLPHA_SOURCE_PAYMENT_NETWORKS`, and it is bounded by `sourcePayment.maxSpendUsdc` and the per-round and daily caps. Without authorization a paywalled source fails with `source_payment_required` and its quote. Paid sources cannot be combined with `encryptSecrets`.
+Paying sources is off by default and local only. It needs `MOLPHA_SOURCE_PAYER_KEY` (an EVM key) and an allowlist in `MOLPHA_SOURCE_PAYMENT_NETWORKS`, and it is bounded by `sourcePayment.maxSpendUsdc`, `MOLPHA_SOURCE_MAX_PER_ROUND_USDC` and `MOLPHA_SOURCE_MAX_SPEND_PER_DAY_USDC`. The price is read from the source before anything is signed, and the vetted terms are what gets signed. Without authorization a paywalled source fails with `source_payment_required` and its quote. A paid source must have exactly one `http` input and cannot be combined with `encryptSecrets`.
 
 Describe provider values as attested provider quotes: Molpha attests what the endpoint returned, not that the price is correct.
-
-## On-chain data tools
-
-[Molpha Data](/data/overview) templates are tools too: `list_data_templates` lists them, `read_data` reads any of them
-by id (or a raw source), each template has a read tool of its own, and `execute_data_round` signs one:
-
-| Tool | Value |
-| --- | --- |
-| `get_token_supply`, `get_balance`, `get_token_snapshot` | Supply; a wallet's balance; supply, decimals and authorities under one signature |
-| `get_pool_price`, `get_median_price`, `get_pool_twap`, `get_pool_reserve`, `get_pool_snapshot`, `get_curve_oracle_price` | Spot price, median of 2 to 4 pools, mean tick, one side's reserve, pool state, Curve EMA |
-| `get_lst_rate`, `get_vault_share_price` | LST exchange rate, ERC-4626 assets per share |
-| `get_aave_reserve`, `get_aave_totals`, `get_aave_health_factor`, `get_aave_liquidation_distance` | Aave v3 and Spark rates, totals, health, distance to liquidation |
-| `get_morpho_market`, `get_morpho_health_factor` | Morpho Blue totals, utilization and health |
-| `compare_oracles`, `reconcile_supply`, `get_chain_head`, `get_storage_slot` | Chainlink or Pyth deviation, bridged supply against its lockbox, pinned block, a storage slot |
-
-These read tools are read-only on every server: the Molpha Data service's own unsigned read, with the source it
-read. To sign a template, call `execute_data_round` with the same `template` and `params` (servers with a signer):
-the source is derived at the service, re-hashed by the MCP server, and run through `execute_subscription_round` (or
-`execute_x402_round` with `payment: "x402"`), so the dry-run lock and spend caps apply. On the hosted server, pass a
-read tool's `source` to the session or x402 tools. Settings: `MOLPHA_DATA_URL` (default `https://data.molpha.io`)
-and `MOLPHA_DATA_API_KEY` (optional).
 
 ## Errors
 
@@ -108,11 +153,11 @@ and `MOLPHA_DATA_API_KEY` (optional).
 | `forbidden` | No active subscription, out of quota, or no delegate access (HTTP 403) | Check `describe_access` |
 | `payment_required` | The gateway rejected an x402 payment (HTTP 402) | Check balance and caps with `get_x402_status` |
 | `payment_outcome_unknown` | The payment was sent but the result is unclear | Do not pay again yet: look for the payment's memo in your USDC account first |
-| `round_conflict` | Already a round for this source and quorum in this tick (HTTP 409) | Wait at least 100 ms and call again |
+| `round_conflict` | Still HTTP 409 after one retry: already a round for this source and quorum in this tick | Wait at least 100 ms and call again |
 | `invalid_source` | The source document was rejected; `details.path` names the field. Nothing was sent or spent | Fix that field and call `derive_source_id` again |
-| `source_failed` | HTTP 503 with a node's stage and reason (`fetching data`, `source assertion`, `parsing source`, …): the nodes ran the source and it failed. Nothing was settled | Fix the source or wait for the upstream; the same request fails the same way until one changes |
-| `round_timeout` | The round did not complete (HTTP 503 or timeout) | Wait, read state, then call again |
-| `determinism_rejected` | `derive_source_id` with `rejectNonDeterministic` found a non-deterministic config | Pin the parser or use tolerance mode |
+| `source_failed` | The nodes (or Molpha Data) ran the source and it failed, with the stage and reason (`fetching data`, `source assertion`, `parsing source`, …). Nothing was settled | Fix the source or wait for the upstream; the same request fails the same way until one changes |
+| `round_timeout` | The round did not complete (HTTP 503 or timeout): the gateway was at capacity, or too few nodes finished | Wait, read state, then call again |
+| `determinism_rejected` | `derive_source_id` with `rejectNonDeterministic` found a source likely to diverge between nodes | Pin the read or use tolerance mode |
 | `source_payment_required`, `source_payment_refused`, `source_payment_disabled` | Paywalled source not authorized, over a cap, or payment not configured | See [paid sources](#providers-and-paid-sources) |
 | `sessions_unavailable` | The gateway has sign-in sessions disabled | Use x402 rounds |
 | `invalid_signature`, `invalid_challenge`, `sign_in_rejected`, `session_invalid` | Sign-in failed or expired | See [Hosted MCP](/mcp/hosted#errors) |
@@ -120,6 +165,7 @@ and `MOLPHA_DATA_API_KEY` (optional).
 | `subscription_inactive` | The signer's subscription is missing or expired | Check `describe_access`, or use x402 |
 | `authentication_required` | The operation needs a signer or a session | Configure a signer, or sign in with `begin_session` |
 | `submitter_required` | A hosted read needs a wallet address | Pass `submitter` or `payer` |
-| `missing_config`, `invalid_config` | Server configuration is incomplete | Run `npx -y @molpha/mcp doctor` |
-| `invalid_data_request` | Molpha Data refused a template's parameters | Check them with `list_data_templates` |
-| `data_unavailable` | Molpha Data is rate limiting or could not reach a chain | Wait, then call again |
+| `missing_config`, `invalid_config` | Server configuration is incomplete or invalid | Run `npx -y @molpha/mcp@0.2.0 doctor` |
+| `invalid_data_request` | Molpha Data refused a template's parameters (`details.serviceCode`) | Check them with `list_data_templates` |
+| `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again; set `MOLPHA_DATA_API_KEY` for the keyed tier |
+| `internal_error` | Any other failure, such as a network error | Read state before retrying a write |

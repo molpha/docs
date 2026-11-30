@@ -1,5 +1,21 @@
 ---
 title: "Bridged supply against its lockbox"
-sidebarTitle: "Supply reconcile"
-openapi: "data-openapi.json GET /v1/{chain}/tokens/{token}/reconcile"
+sidebarTitle: "Bridged supply against its lockbox"
+openapi: "data-openapi.json GET /v1/data/supply/reconcile"
 ---
+
+Template `supply.reconcile@1` · Token · supply reconciliation · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/supply/reconcile` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/supply/reconcile/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/supply/reconcile/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/supply/reconcile/source?chain=ethereum&lockbox=0x9de443adc5a411e83f1878ef24c3f52c61571e72&remote=base%3A0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/supply/reconcile?chain=ethereum&lockbox=0x9de443adc5a411e83f1878ef24c3f52c61571e72&remote=base%3A0xc1cba3fcea344f92d9239c08c0568f6f2f0ee452&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0"
+```

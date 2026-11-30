@@ -11,8 +11,8 @@ Molpha runs on Solana devnet and EVM and Starknet testnets. No external audit ha
 
 ## What a successful verification proves
 
-- At least `signaturesRequired` registered nodes of the payload's `registryVersion` signed it.
-- Every signer is inside the deterministic selection set for the round's source, registry version and second.
+- At least `signaturesRequired` registered signers of the payload's `registryVersion` signed it: every set bit names a live slot of that version.
+- At most one of them is a provider signer (Solana; EVM and Starknet have no provider slots).
 - The aggregate Schnorr signature is valid for exactly this payload and signer bitmap.
 - The registry version was acceptable for the payload: active, or inside its grace period. See [Registry versions](/concepts/registry-versions).
 
@@ -23,7 +23,9 @@ Molpha runs on Solana devnet and EVM and Starknet testnets. No external audit ha
 | That `value` is what the API returned | Verifiers check signatures, not data. Honesty is backed economically by node deposits and slashing (below) | Choose a quorum that matches the value at risk; enforce a minimum `signaturesRequired` |
 | Freshness | EVM and Starknet check age only when `maxAge` is non-zero; the `molpha-verifier` crate takes no clock. Solana `submit_attestation` enforces its own window | Pass `maxAge` or check `timestamp / 1000` yourself |
 | Non-replay | No verifier tracks consumed attestations. A Solana `Feed` only accepts a strictly newer `timestamp` | Track used attestations where replay matters |
-| That a gateway response is valid | A gateway response is unverified data | Verify the attestation before you act on it |
+| That the round's committee signed | Verifiers accept any quorum of registered signers. The committee spreads load; signing outside it is slashable on Solana | Size your trust by the quorum: the committee is not part of the guarantee |
+| Which provider signed | A provider bit proves that a registered provider signed, not that it is the one the source names | On Solana, use `verify_provenance` with the provider's ID |
+| That a gateway response or archive record is valid | Both are unverified data | Verify the attestation before you act on it |
 
 The full list is in the [consumer checklist](/verifiers/overview#consumer-checklist).
 
@@ -33,27 +35,36 @@ The full list is in the [consumer checklist](/verifiers/overview#consumer-checkl
 | --- | --- |
 | Rogue-key attack on plain-sum aggregation | Schnorr [proof of possession](/protocol/cryptography#proof-of-possession) at registration, per deployment |
 | Signer-set forgery | `signersBitmap` is inside the signed message; the verifier recomputes the coalition key from the registered keys of exactly those signers |
-| Caller-chosen signers | Every verifier re-derives selection from `(sourceId, registryVersion, timestamp / 1000)`, and the caller cannot set the timestamp. See [Selection influence](#selection-influence) |
+| Signers outside the round's committee | The committee is public and derived from `(sourceId, registryVersion, timestamp / 1000)`. A node signing a round it was not selected for can be slashed for `UnsolicitedSigning`. See [Selection influence](#selection-influence) |
+| A registry slot reused by another key | Every version keeps the keys it was published with, and a set bit must name a live slot of the version the payload names |
 | Cross-source or cross-context reuse | The message binds `value`, `sourceId`, `registryVersion`, `signaturesRequired`, `timestamp` and `signersBitmap` |
-| Unauthorized Solana feed writes | `submit_attestation` re-verifies every write and enforces a freshness window, an active registry version, `min_signers`, a fixed quorum per feed and a strictly increasing `timestamp` |
+| Unauthorized Solana feed writes | `submit_attestation` re-verifies every write and enforces a freshness window, an active registry version, `min_signers`, at most the node quorum plus the redundancy buffer in node signers, a fixed quorum per feed and a strictly increasing `timestamp` |
 | Look-alike feed accounts | Consumers check the `Feed` PDA `["molpha_feed", source_id, [signatures_required], submitter]` against the Molpha program ID and pin the submitter they read |
 | Node misbehavior | `slash_offence` takes on-chain evidence, slashes the deposit and unclaimed rewards, and removes the node |
 | Ticket stuffing | A ticket needs an active gateway's dispatch signature and a valid attestation, and each round counts once |
 
 ### Selection influence
 
-Callers cannot choose the round timestamp, so they cannot pick which nodes are eligible. The gateway does choose it: it stamps its own clock, floored to 100 ms, and nodes refuse a timestamp too far from their own clocks. Because selection changes once per second, a gateway delaying a round could shift it into a different selection set. The defenses are that selection is public and re-derived by every verifier, so an attestation with a signer outside it never verifies, and producing one is slashable (`UnsolicitedSigning`). Selection limits who can sign; it is not proof that nobody influenced which eligible set a round landed in.
+Verifiers do not check the committee, so the committee decides who does the work and who is liable, not whether an attestation is valid. Any `signaturesRequired` registered nodes can produce a valid attestation for any round; what stops them from signing rounds they were not asked to is the `UnsolicitedSigning` slash on Solana, which needs the attestation as evidence.
+
+Callers cannot choose the round timestamp, so they cannot pick the committee. The gateway does choose it: it stamps its own clock, floored to 100 ms, and nodes refuse a timestamp off the grid or too far from their own clocks. Because the committee changes once per second, a gateway delaying a round could shift it to a different committee. The committee is public and every party can re-derive it, so this is visible after the fact.
 
 ## Trust assumptions
 
 ### Protocol authority
 
-- Registers nodes: on Solana it co-signs every `register_node` with the node owner. The node set is permissioned; nodes are run by independent operators.
+- Registers nodes and provider signers: on Solana it co-signs every `register_node` with the node owner or provider authority. The node set is permissioned; nodes are run by independent operators. It cannot rotate a member's key: `rotate_node_key` needs the member and its current key.
 - Can deactivate nodes, reinstate frozen nodes early and set the redundancy buffer (`update_registry_policy`).
 - Registers and deactivates gateways (`register_gateway`, `deactivate_gateway`).
-- On EVM and Starknet, the verifier admin controls `addNode`/`removeNode` and the redundancy buffer.
+- Withdraws the protocol reserve (fees and slashing proceeds), never epoch pools, credited rewards or node deposits.
 
-The registered node set and the admin are the trust root of every verifier.
+On devnet the protocol authority and the program's upgrade authority are single keys.
+
+### EVM and Starknet owners
+
+Each EVM and Starknet verifier has an owner who controls `addNode`/`removeNode` (`add_node`/`remove_node`). The owner copies the Solana node set by hand, slot for slot; nothing on chain checks that the copy matches Solana. An owner could register a key Solana never admitted, or fall behind a Solana change, in which case new rounds fail with `BAD_REGISTRY_VERSION` on that chain. The owners of the current deployment are on [Deployments](/verifiers/deployments).
+
+The registered signer set and the keys that manage it are the trust root of every verifier.
 
 ### Gateways
 
@@ -62,9 +73,14 @@ Gateways are operated by Molpha. A gateway:
 - admits requests and enforces payment and quota (subscription limits or x402) at admission; the Solana program records no per-round usage;
 - assigns each round's timestamp;
 - dispatches rounds to the selected nodes and returns the aggregate;
-- signs dispatches that make sampled rounds valid epoch tickets.
+- signs dispatches that make sampled rounds valid epoch tickets;
+- pushes a record of every round to the round archive, which is an explorer feed, not evidence.
 
 A gateway cannot forge an attestation: it holds no node key. It can refuse or delay service. Treat any gateway response as unverified until you verify the attestation. See [Gateways](/gateways/overview).
+
+### Provider signers
+
+A provider signer is admitted by the protocol authority and locks no deposit; nothing slashes a provider. Its bit proves that it signed exactly this attestation, not that the value is right. A provider round is `signaturesRequired - 1` nodes plus the provider, so the provider replaces one node in the quorum. No provider signer is registered on the current deployment.
 
 ### Nodes
 
@@ -73,9 +89,9 @@ Each node locks `minimum_node_deposit` USDC at registration. Anyone can file evi
 | Offence | Penalty |
 | --- | --- |
 | Equivocation (two values for one round) | 100% slash, permanent removal |
-| Unsolicited signing (outside the selection set) | 100% slash, permanent removal |
+| Unsolicited signing (a node outside the round's committee) | 100% slash, permanent removal |
 | Commitment reuse | 50% slash, permanent removal |
 | Nonce reuse | 100% slash, permanent removal |
 | Inactivity (availability below the floor in a finalized epoch) | No slash, frozen for one day |
 
-Details are in [Solana program](/protocol/solana-program#deposits-and-punishments). The deposit bounds the cost of a provable fault; it does not cover faults that leave no on-chain evidence, such as a quorum colluding on a wrong value without equivocating.
+Evidence against a superseded registry version must be filed within one `max_settlement_delay_seconds` window after that version's grace ends; evidence against the current version has no deadline. Details are in [Solana program](/protocol/solana-program#deposits-and-punishments). The deposit bounds the cost of a provable fault; it does not cover faults that leave no on-chain evidence, such as a quorum colluding on a wrong value without equivocating.

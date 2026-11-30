@@ -1,0 +1,21 @@
+---
+title: "Euler v2 vault totals and rates"
+sidebarTitle: "Euler v2 vault totals and rates"
+openapi: "data-openapi.json GET /v1/data/lending/euler/vault"
+---
+
+Template `lending.euler.vault@1` · Lending · totals and utilization · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/euler/vault` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/euler/vault/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/euler/vault/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/euler/vault/source?chain=ethereum&field=supplyRate&vault=0x797dd80692c3b2dadabce8e30c07fde5307d48a9"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/euler/vault?chain=ethereum&field=supplyRate&vault=0x797dd80692c3b2dadabce8e30c07fde5307d48a9"
+```

@@ -5,18 +5,18 @@ description: "Verify a Molpha attestation from a Cairo contract: depend on the v
 
 This page is for Cairo developers who consume Molpha attestations on Starknet. It covers how to depend on the verifier, how to call it from your contract, how to build the arguments off-chain, and the contract reference.
 
-The Starknet verifier is a stateless view contract. Given an `Attestation`, it answers one question: did enough selected Molpha nodes sign this exact payload under the stated registry version? It does not store feeds or consumed updates. Your contract owns source and threshold policy, replay protection, and value decoding.
+The Starknet verifier is a stateless view contract. Given an `Attestation`, it answers one question: did at least `signatures_required` registered Molpha nodes sign this exact payload under the stated registry version? It does not check which nodes the round was assigned to. It does not store feeds or consumed updates. Your contract owns source and threshold policy, replay protection, and value decoding.
 
-Source: [`molpha/starknet-verifier`](https://github.com/molpha/starknet-verifier) · Cairo / Scarb `2.18+` · snforge `0.61+`. Addresses: [Deployments](/verifiers/deployments).
+Source: [`molpha/starknet-verifier`](https://github.com/molpha/starknet-verifier) · Cairo / Scarb `2.22` · snforge `0.64`. Address: [Deployments](/verifiers/deployments).
 
 ## Depend on the verifier
 
-Your contract only needs the interface types and the generated dispatcher. Add the repository as a Scarb git dependency; the package is named `verifier`. Pin the `chivchyn` tag, the release that matches the deployed verifier.
+Your contract only needs the interface types and the generated dispatcher. Add the repository as a Scarb git dependency; the package is named `verifier`. Pin the commit that matches the deployed verifier: there is no release tag for it yet, and the older `chivchyn` tag predates it.
 
 ```toml Scarb.toml
 [dependencies]
-starknet = "2.18.0"
-verifier = { git = "https://github.com/molpha/starknet-verifier.git", tag = "chivchyn" }
+starknet = "2.22.0"
+verifier = { git = "https://github.com/molpha/starknet-verifier.git", rev = "2fd38d60e373168eceee60aac3d54be28410408c" }
 ```
 
 ```cairo
@@ -27,8 +27,10 @@ use verifier::verify_codes;
 To build and test the contracts locally:
 
 ```bash
-git clone --branch chivchyn https://github.com/molpha/starknet-verifier.git
+git clone https://github.com/molpha/starknet-verifier.git
 cd starknet-verifier
+git checkout 2fd38d60e373168eceee60aac3d54be28410408c
+cd verifier
 scarb build
 snforge test
 ```
@@ -76,22 +78,29 @@ The full list, shared by every chain, is the [consumer checklist](/verifiers/ove
 The SDK maps a gateway `Attestation` onto the Cairo structs, with no starknet.js runtime dependency.
 
 ```ts
+import { RpcProvider } from "starknet";
 import {
   buildStarknetVerifierArgs,
   encodeStarknetVerifyCalldata,
+  MOLPHA_VERIFIER_STARKNET_SEPOLIA,
   parseStarknetVerifyResult,
-} from "@molpha/sdk";
+} from "@molpha/sdk/starknet";
 
 // maxAge is required: seconds, 0 disables the freshness check.
 const args = buildStarknetVerifierArgs(attestation, { maxAge: 60 }); // { attestation, maxAge }
-const calldata = encodeStarknetVerifyCalldata(args);                 // 13 felts
 
-// Send `calldata` in a starknet_call to the verifier's `verify` entry point,
-// then decode the two returned felts (for example ["0x1", "0x0"]):
-const { success, code, reason } = parseStarknetVerifyResult(returnedFelts);
+const provider = new RpcProvider({ nodeUrl: STARKNET_SEPOLIA_RPC_URL });
+const response = await provider.callContract({
+  contractAddress: MOLPHA_VERIFIER_STARKNET_SEPOLIA,
+  entrypoint: "verify",
+  calldata: encodeStarknetVerifyCalldata(args), // 13 felts
+});
+
+const { success, code, reason } = parseStarknetVerifyResult(response);
+// { success: true, code: 0, reason: "OK" }
 ```
 
-`args.attestation` uses the Cairo member names, so an ABI-aware client can pass it directly. `parseStarknetVerifyResult` also accepts a decoded `(bool, u8)` tuple, and throws if the two halves disagree, which means the call did not reach a Molpha verifier with this interface. See the [SDK reference](/sdk/reference).
+`args.attestation` uses the Cairo member names, so an ABI-aware client can pass it directly. `parseStarknetVerifyResult` accepts the two returned felts or a decoded `(bool, u8)` tuple, and throws if the two halves disagree, which means the call did not reach a Molpha verifier with this interface. The same helpers are exported from `@molpha/sdk`. See the [SDK reference](/sdk/reference).
 
 | SDK `Attestation` field | Cairo field |
 | --- | --- |
@@ -122,7 +131,7 @@ struct AttestationPayload {
 struct SchnorrSignature {
     signature: u256,          // aggregate Schnorr scalar s
     commitment: felt252,      // Ethereum-style address of R; must fit 160 bits
-    signers_bitmap: u256,     // bit i set iff the node at 0-based index i signed
+    signers_bitmap: u256,     // bit i set iff key slot i signed
 }
 
 struct Attestation {
@@ -159,23 +168,23 @@ fn verify(self: @TContractState, attestation: Attestation, max_age: u64) -> (boo
   <Step title="Registry version">
     `R_BAD_REGISTRY_VERSION` if the version was never published; `R_NOT_YET_ACTIVE` if the payload predates its activation; `R_VERSION_EXPIRED` if it is past the grace window below.
   </Step>
-  <Step title="Signer selection">
-    `R_BAD_QUORUM` if the bitmap is not within the derived selection set, or the version has no nodes.
+  <Step title="Live slots">
+    `R_BAD_QUORUM` if a set bit is past the last slot or on a hole left by a removed node. Committee selection is not checked.
   </Step>
   <Step title="Aggregate signature">
     `R_BAD_AGGREGATE` if the signers' keys sum to the point at infinity; `R_BAD_SIGNATURE` if the Schnorr check fails. Otherwise `(true, R_OK)`.
   </Step>
 </Steps>
 
-Selection and the Schnorr check are described in [Cryptography](/protocol/cryptography). On Starknet the final curve check uses native secp256k1 syscalls and compares the Ethereum-style address of `s·G − e·P` with `commitment`, the same check the EVM verifier does with `ecrecover`.
+The Schnorr check is described in [Cryptography](/protocol/cryptography). On Starknet the final curve check uses native secp256k1 syscalls and compares the Ethereum-style address of `s·G − e·P` with `commitment`, the same check the EVM verifier does with `ecrecover`.
 
 ### Result codes
 
-Codes are defined in `verifier/src/verify_codes.cairo` and are identical to the EVM verifier's: see [EVM result codes](/verifiers/evm#result-codes). The same payload produces the same code on every chain, and codes `1` and `6` are reserved and never returned.
+Codes are defined in `verifier/src/verify_codes.cairo` and are identical to the EVM verifier's: see [EVM result codes](/verifiers/evm#result-codes). The same payload produces the same code on Starknet and EVM, and codes `1` and `6` are reserved and never returned. This verifier has no provider slots, so an attestation with a Solana provider bit (64 or above) returns `R_BAD_QUORUM`.
 
 ### Registry versions
 
-Every registry change publishes a new immutable version whose activation time is the block timestamp of that transaction. A version accepts payloads whose `timestamp / 1000` lies in `[activates_at(v), activates_at(v + 1) + 60]`; the latest version has no upper bound. The 60 s grace is checked against the payload timestamp, not the wall clock. Pass the exact `registry_version` the nodes signed under. Details: [Registry versions](/concepts/registry-versions).
+Every registry change publishes a new immutable version whose activation time is the block timestamp of that transaction. A version accepts payloads whose `timestamp / 1000` lies in `[activates_at(v), activates_at(v + 1) + 60]`; the latest version has no upper bound. The 60 s grace is checked against the payload timestamp, not the wall clock. Pass the exact `registry_version` the nodes signed under. The admin replays Solana's node changes by hand, so a version must exist here before rounds signed under it verify. Details: [Registry versions](/concepts/registry-versions#how-evm-and-starknet-mirror-solana).
 
 ### Reads and admin functions
 
@@ -183,30 +192,33 @@ Every registry change publishes a new immutable version whose activation time is
 | --- | --- |
 | `get_registry_version() -> u32` | Latest version |
 | `get_activates_at(registry_version: u32) -> (u64, bool)` | Activation time (unix seconds) and whether the version exists |
-| `get_total_nodes() -> u32` | Node count in the latest version |
+| `get_total_nodes() -> u32` | Slot count of the latest version, holes included |
 | `is_node(node: felt252) -> bool` | Whether the address is active |
 | `get_node_status(node: felt252) -> u8` | `0` never registered, `1` active, `2` retired |
-| `get_node_index(node: felt252) -> u32` | 0-based index; also `0` for unknown addresses, so check `is_node` first |
+| `get_node_index(node: felt252) -> u32` | 0-based slot; also `0` for unknown addresses, so check `is_node` first |
 | `get_aggregate_key() -> (u256, u256)` | Plain-sum key of the latest set |
-| `get_redundancy_buffer() -> u32` | Buffer of the latest version |
 | `get_protocol_admin() -> ContractAddress` | Protocol admin |
 
-The protocol admin manages the node set with `add_node` (compressed key plus proof-of-possession), `remove_node` (address plus 0-based index witness), `set_redundancy_buffer` and `transfer_protocol_admin`. Each registry change publishes a new version, so attestations signed under an earlier version keep verifying against it within its window. Nodes register per deployment, with a proof-of-possession bound to the verifier's contract address.
+The protocol admin manages the node set with `add_node` (compressed key plus proof-of-possession; the node takes the lowest hole, or the slot after the last), `remove_node` (address plus 0-based slot witness; the slot becomes a hole and no other node moves) and `transfer_protocol_admin`. Each registry change publishes a new version, so attestations signed under an earlier version keep verifying against it within its window. A node address is the Ethereum-style address of its key, and a removed address cannot be added again. Nodes register per deployment, with a proof-of-possession bound to the verifier's contract address.
 
 ### Gas
 
-Measured with `verifier/tests/benchmarks.cairo` (snforge `0.61`, `scarb run bench`); re-run for your configuration.
+Measured with snforge `0.64` (`snforge test benchmarks --gas-report`, run from `verifier/`); re-run for your configuration.
 
-| Scenario | `verify` L2 gas |
+| Scenario | L2 gas |
 | --- | ---: |
-| 12 nodes, buffer 2, `signatures_required = 5`, 7 signers | ~25.1M |
-| 18 nodes, buffer 2, 3 to 18 signers | ~24.4M to ~27.2M |
+| `verify`, 12 nodes, `signatures_required = 5`, 7 signers | ~22.2M |
+| `verify`, 18 nodes, 3 signers | ~21.3M |
+| `verify`, 18 nodes, 9 signers | ~22.5M |
+| `verify`, 18 nodes, 18 signers | ~24.3M |
+| `add_node` (12th node) | ~27.4M |
+| `remove_node` (slot 4 of 12) | ~6.1M |
 
-Cost is not linear in signer count, because selection switches algorithms depending on group size relative to the node count. Registry changes copy the previous key set forward, so their cost grows with registry size.
+`verify` cost grows with the signer count. Registry changes copy the previous key set forward, so their cost grows with registry size.
 
 ### Parity with EVM
 
-The Cairo verifier is a port of the EVM verifier: same structs, same signed message (no `chainId`), same selection, same result codes and the same 60 s grace. One gateway payload verifies unmodified on Starknet and every supported EVM chain; the repository's `parity.cairo` and `e2e.cairo` tests check this against EVM golden vectors. Bit `i` of the bitmap refers to the same node as index `i` on the EVM verifier.
+The Cairo verifier is a port of the EVM verifier: same structs, same signed message (no `chainId`), same stable slots, same result codes and the same 60 s grace. One gateway payload verifies unmodified on Starknet and every supported EVM chain; the repository's `parity.cairo` and `e2e.cairo` tests check this against EVM golden vectors. Bit `i` of the bitmap refers to the same node as slot `i` on the EVM verifier and node slot `i` on Solana.
 
 ## Next steps
 

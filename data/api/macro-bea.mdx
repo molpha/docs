@@ -1,0 +1,27 @@
+---
+title: "BEA national accounts series"
+sidebarTitle: "BEA national accounts series"
+openapi: "data-openapi.json GET /v1/data/macro/bea"
+---
+
+Template `macro.bea@1` · Reference data · U.S. national accounts · reads Web API
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/macro/bea` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/macro/bea/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/macro/bea/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/macro/bea/source?period=2026Q3&series=gdp-real-growth"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/macro/bea?period=2026Q3&series=gdp-real-growth"
+```
+
+<Note>
+  Carry these notices when you show or pass the value on:
+
+  - Source: U.S. Bureau of Economic Analysis. This product uses the Bureau of Economic Analysis (BEA) Data API but is not endorsed or certified by BEA.
+</Note>

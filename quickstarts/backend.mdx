@@ -1,28 +1,30 @@
 ---
 title: "Quickstart: Backends"
 sidebarTitle: "Backends"
-description: "Request a threshold-signed attestation with the TypeScript SDK and publish it to Solana."
+description: "Request a threshold-signed attestation with the TypeScript SDK, publish it to Solana and check it on an EVM chain."
 icon: "server"
 ---
 
-Use the TypeScript SDK to subscribe, request a signed attestation for any API, publish it to a Solana feed, and build calldata for EVM and Starknet. You need a Solana devnet wallet with some Devnet SOL and Devnet USDC:
+Use `@molpha/sdk` to subscribe, request a signed attestation for an API, publish it to a Solana feed, and check the same attestation with an EVM verifier. The SDK's defaults point at the current deployment: the gateway `https://gateway.molpha.io` and the Molpha program on Solana devnet.
+
+You need a Solana devnet wallet with a little Devnet SOL and Devnet USDC:
 
 ```bash
 solana-keygen new                 # writes ~/.config/solana/id.json, skip if you have one
 solana airdrop 1 --url devnet     # SOL for transaction fees
 ```
 
-Get Devnet USDC from the [Circle faucet](https://faucet.circle.com/) (choose **USDC** on **Solana Devnet**). Step 3 prints the subscription price before paying it.
+Get Devnet USDC from the [Circle faucet](https://faucet.circle.com/) (choose **USDC** on **Solana Devnet**). The Basic plan costs 20 USDC on the current deployment; step 3 prints the price before paying it.
 
 The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a project whose `package.json` has `"type": "module"`, and run it with `npx tsx quickstart.ts`.
 
 <Steps>
   <Step title="Install">
     ```bash
-    npm install @molpha/sdk@dev @anchor-lang/core bn.js
+    npm install @molpha/sdk@0.3.0 @anchor-lang/core bn.js viem
     ```
 
-    `@molpha/sdk@dev` is the release line with the source format used below; the npm `latest` tag (`0.2.0`) still takes an `apiConfig`. Requires Node.js 20.19 or later. `@anchor-lang/core` and `bn.js` are peer dependencies.
+    Requires Node.js 20.19 or later. `@anchor-lang/core` and `bn.js` are peer dependencies of the Solana client; `viem` is only for the last step.
   </Step>
 
   <Step title="Initialize">
@@ -39,6 +41,8 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
       wallet,
     });
     ```
+
+    `walletFromKeypairFile` takes a path and does not expand `~`. The wallet signs Solana transactions and the gateway's per-request authorization.
   </Step>
 
   <Step title="Subscribe">
@@ -47,7 +51,7 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
     ```ts
     if (!(await sdk.solana.readSubscription())) {
       const plan = await sdk.solana.getPlan(PlanType.Basic);
-      console.log("price in USDC base units:", plan.subscriptionPrice); // 1 USDC = 1,000,000
+      console.log("price in USDC base units:", plan.subscriptionPrice); // 1 USDC = 1_000_000
       await sdk.solana.subscribe(PlanType.Basic, { maxPriceUsdc: plan.subscriptionPrice });
     }
     ```
@@ -56,7 +60,7 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
     `subscribe` transfers the plan price in Devnet USDC from your wallet and cannot be undone. It fails if the wallet already has a subscription, which is why the call is guarded.
     </Warning>
 
-    `maxPriceUsdc` aborts the transaction if the on-chain price is higher than you approved. Without a subscription (or [delegate](/access-models/delegates) access), the gateway answers `403`.
+    `maxPriceUsdc` aborts the transaction if the on-chain price is higher than you approved. Without a subscription (or [delegate](/access-models/delegates) access) the gateway answers `403`. To pay per round instead, see [Pay per round](#pay-per-round-instead).
   </Step>
 
   <Step title="Define a source">
@@ -67,42 +71,68 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
       decimals: 0,
     });
     const signaturesRequired = 3;
-    const sourceId = source.idHex; // needed later to read the feed
+    console.log("sourceId:", source.idHex);
     ```
 
-    This example source never changes, so every node reads the same value. Replace it with your own API afterwards: pick an endpoint that returns the same value to every node, or use [tolerance mode](/concepts/feeds#exact-and-tolerance-mode) for live-moving numbers. `signaturesRequired` must be at least 3, the network minimum.
+    A source is one JSON document; `jsonPriceSource` builds the common case of one JSON number from one URL, and its `sourceId` is the hash of the document. This example never changes, so every node reads the same value. Replace it with your own API afterwards: pick an endpoint that returns the same value to every node, or use [tolerance mode](/concepts/feeds#exact-and-tolerance-mode) for live-moving numbers. [Source format](/concepts/sources) covers several inputs, chain reads, assertions and other output types. `signaturesRequired` must be at least 3, the network minimum.
   </Step>
 
   <Step title="Request a signed attestation">
     ```ts
-    const result = await sdk.gateway.requestSignedData({ source, signaturesRequired, maxAge: 60 });
-    console.log(result.value, result.payload.timestamp, result.signature.signersBitmap);
+    const result = await sdk.gateway.requestSignedData({ source, signaturesRequired });
+    console.log(result.value);                     // "1000", rendered for display, not signed
+    console.log(result.payload.value);             // the 32 signed bytes
+    console.log(result.payload.timestamp);         // unix milliseconds, on a 100 ms grid
+    console.log(result.signature.signersBitmap, result.roundId);
     ```
 
-    `result` is an [`Attestation`](/sdk/reference#attestation). Treat it as unverified until a verifier has checked it.
+    `result` is an [`Attestation`](/sdk/reference#attestation). Treat it as unverified until a verifier has checked it. The call spends one round of your subscription's quota. It retries on its own: a `409` (a second request for this source and quorum in the same 100 ms tick) after one tick, a `503` or `429` after the gateway's `Retry-After`. Each retry is a new round.
   </Step>
 
   <Step title="Publish it to Solana">
     ```ts
     const { signature, feed } = await sdk.solana.submitAttestation(result);
-    const account = await sdk.solana.readFeed(sourceId, signaturesRequired);
-    console.log(signature, feed, account?.value); // value is the 32 signed bytes
+    const account = await sdk.solana.readFeed(source.idHex, signaturesRequired);
+    console.log(signature, feed, account?.timestamp.toString());
     ```
 
-    The program verifies the attestation before writing. The first submit creates the `Feed` account for `(sourceId, signaturesRequired, your wallet)`.
+    The program verifies the attestation before writing. The first submit creates the `Feed` account for `(sourceId, signaturesRequired, your wallet)`; `account.value` holds the 32 signed bytes.
   </Step>
 
-  <Step title="Build calldata for EVM or Starknet">
-    ```ts
-    import { buildEvmVerifierArgs, buildStarknetVerifierArgs } from "@molpha/sdk";
+  <Step title="Verify it on an EVM chain">
+    The same attestation verifies on EVM and Starknet. Call the deployed verifier on Base Sepolia:
 
-    const evmArgs = buildEvmVerifierArgs(result, { maxAge: 60 });       // { attestation, maxAge }
-    const starknetArgs = buildStarknetVerifierArgs(result, { maxAge: 60 });
+    ```ts
+    import { createPublicClient, http } from "viem";
+    import { baseSepolia } from "viem/chains";
+    import {
+      buildEvmVerifierArgs,
+      MOLPHA_VERIFIER_ABI,
+      MOLPHA_VERIFIER_ADDRESS,
+      parseEvmVerifyResult,
+    } from "@molpha/sdk";
+
+    const evm = createPublicClient({ chain: baseSepolia, transport: http() });
+    const { attestation, maxAge } = buildEvmVerifierArgs(result, { maxAge: 300 }); // seconds
+    const returned = await evm.readContract({
+      address: MOLPHA_VERIFIER_ADDRESS,
+      abi: MOLPHA_VERIFIER_ABI,
+      functionName: "verify",
+      args: [attestation, maxAge],
+    });
+    console.log(parseEvmVerifyResult(returned)); // { success: true, code: 0, reason: "OK" }
     ```
 
-    Decode the verifier's `(success, code)` with `parseEvmVerifyResult` or `parseStarknetVerifyResult`.
+    `MOLPHA_VERIFIER_ADDRESS` is `0xae75409cb23EB85023d23A7AE37B322e53B9d485` on Sepolia, Arbitrum Sepolia, Base Sepolia, Avalanche Fuji and BNB Smart Chain testnet. For Starknet, use `buildStarknetVerifierArgs` and `parseStarknetVerifyResult`. A contract does the same check on-chain: see the [smart contract quickstart](/quickstarts/smart-contracts).
   </Step>
 </Steps>
+
+## Pay per round instead
+
+Without a subscription, pay for each round in USDC over [x402](/access-models/x402): 0.10 USDC for a round at quorum 3 on the current deployment. The SDK 0.3.0 has no x402 round client. Use one of these:
+
+- The [MCP server](/mcp/overview): `execute_x402_round` on the local server signs the payment with its own wallet and, with `autoSubmit: true`, publishes the attestation to Solana in the same call. The hosted server returns the payment for your wallet to sign.
+- The gateway's HTTP API: [`GET /v1/x402/status`](/gateways/api/x402-status) for the price and [`POST /v1/x402/execute`](/gateways/api/x402-execute) for the round. The response has the same shape as a subscription round's.
 
 ## Next steps
 
@@ -110,10 +140,10 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
   <Card title="Maintain a feed" icon="rotate" href="/guides/create-and-update">
     Keep a Solana feed current, batch submits and request many sources.
   </Card>
-  <Card title="SDK reference" icon="code" href="/sdk/overview">
-    Every client, type and helper.
+  <Card title="Source format" icon="code" href="/concepts/sources">
+    Several inputs, chain reads, assertions and tolerance mode.
   </Card>
-  <Card title="Verify on EVM" icon="ethereum" href="/verifiers/evm">
-    Consume the attestation in Solidity.
+  <Card title="SDK reference" icon="book" href="/sdk/overview">
+    Every client, type and helper.
   </Card>
 </CardGroup>

@@ -3,3 +3,5 @@ title: "Health check"
 sidebarTitle: Health
 openapi: "gateway-openapi.yaml GET /health"
 ---
+
+Returns `200` with `{"status": "up"}` when the gateway process is healthy and `503` when a configured health check fails. Use it for load-balancer and orchestrator probes. It does not run a round, and a `200` says nothing about whether enough nodes are reachable: [`GET /v1/nodes`](/gateways/api/nodes) answers `503` when the gateway's view of the node set is missing or stale.

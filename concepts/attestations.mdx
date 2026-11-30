@@ -3,7 +3,7 @@ title: "Rounds and attestations"
 description: "What one signing round produces, what the signature covers, and how rounds are timed."
 ---
 
-A **round** is one signing event: a deterministically selected group of nodes fetches the source's API, agrees on one value, and produces a single aggregate Schnorr signature. The result is an **attestation**, a self-contained object that verifies unchanged on Solana, EVM and Starknet.
+A **round** is one signing event: a group of registered nodes fetches the source, agrees on one value, and produces a single aggregate Schnorr signature. The result is an **attestation**, a self-contained object that verifies unchanged on Solana, EVM and Starknet.
 
 ## The attestation
 
@@ -13,21 +13,21 @@ An attestation is a `payload` plus a `signature`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `value` | `bytes32` | The signed result as a 32-byte big-endian word. Its encoding is defined by the source; see [Values](/concepts/feeds#values). |
+| `value` | `bytes32` | The signed result as a 32-byte big-endian word. Its encoding is the source's `output`; see [Values](/concepts/feeds#values). |
 | `sourceId` | `bytes32` | `keccak256` of the canonical source. See [Source ID](/concepts/feeds#source-id). |
 | `registryVersion` | `uint32` | The node-set snapshot the round was signed under. See [Registry versions](/concepts/registry-versions). |
 | `signaturesRequired` | `uint8` | The quorum the round was run at. |
-| `timestamp` | `uint64` | Round time in unix **milliseconds**, assigned by the gateway. See [Round timing](#round-timing). |
+| `timestamp` | `uint64` | Round time in unix **milliseconds**, assigned by the gateway on a 100 ms grid. See [Round timing](#round-timing). |
 
 ### Signature
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `signature` | `bytes32` | Aggregate Schnorr scalar. Named `agg_sig_s` in Rust and `s` in the SDK. |
-| `commitment` | 20 bytes | Ethereum-style address of the aggregate nonce point `R`. Named `commitmentAddr` in the SDK. |
-| `signersBitmap` | 32 bytes | Big-endian bitmap. Bit `i` is set when the node at registry index `i` signed. |
+| `signature` | `bytes32` | Aggregate Schnorr scalar. `s` in the SDK's `Attestation`. |
+| `commitment` | 20 bytes | Ethereum-style address of the aggregate nonce point `R`. `commitmentAddr` in the SDK's `Attestation`. |
+| `signersBitmap` | 32 bytes | Big-endian bitmap. Bit `i` is set when registry slot `i` signed. |
 
-A registry holds at most 256 nodes, so one 32-byte word covers every signer. The number of set bits must be at least `signaturesRequired`.
+The number of set bits must be at least `signaturesRequired`, and every set bit must name a live slot of the registry version: a removed node leaves a hole, and every other node keeps its slot and its bit. In the Solana registry, bits 0 to 63 are node slots and bits 64 to 255 are provider slots (provider slot `p` signs at bit `64 + p`); an attestation carries at most one provider bit. No provider signer is registered on the current deployment.
 
 ### The signed message
 
@@ -48,11 +48,49 @@ Two properties follow from this layout:
 - **The signer set is committed.** `signersBitmap` is inside the message, so nobody can pick a different set of signers after the fact.
 - **There is no `chainId`.** The same signature is valid on every supported chain.
 
-Every signer must also belong to the round's [selection set](/protocol/cryptography#node-selection), which verifiers re-derive from `sourceId`, `registryVersion` and `timestamp / 1000`.
+The SDK recomputes the hash with `attestationMessageHash`.
+
+## What the gateway returns
+
+A completed round comes back in this envelope, from both the subscription and the x402 endpoints:
+
+```json
+{
+  "status": "completed",
+  "data": {
+    "attestation": {
+      "payload": { "value": "…", "sourceId": "…", "registryVersion": 5, "signaturesRequired": 3, "timestamp": 1795996800100 },
+      "signature": { "signature": "…", "commitment": "…", "signersBitmap": "…" }
+    },
+    "value": "1000",
+    "fresh": true
+  }
+}
+```
+
+| Field | Signed | Meaning |
+| --- | --- | --- |
+| `attestation.payload.value` | Yes | The 32 signed bytes. The node protocol calls this `valuePacked`; older responses had a flat `valuePacked` field. |
+| `value` | No | A human-readable rendering of the signed value by the source's output type: a decimal, `true`/`false`, the text of a `string32`, or hex. |
+| `fresh` | No | Whether the nodes fetched the value for this round. The gateway caches no results, so a completed round always reports `true`. |
+| `valuePreimage` | No | Only for a `keccak256` output: the bytes that were hashed, as `0x` hex, at most 1 KB. This response is its only copy. |
+| `outcome`, `reason` | No | Only for a source with a [policy](/concepts/policies): whether the value is the source's result or its declared fallback. |
+
+In the SDK, `requestSignedData` returns an [`Attestation`](/sdk/reference#attestation): `payload`, `signature`, `value`, `fresh`, `valuePreimage` when present, and a `roundId` it derives from the payload. Treat every unsigned field as a convenience. Verify the attestation and decode `payload.value` yourself.
+
+### Round ID
+
+```text
+roundId = keccak256(keccak256("MOLPHA_PULL_ROUND_V1") || sourceId || u32be(signaturesRequired) || u32be(registryVersion) || u64be(timestamp))
+```
+
+Anyone holding an attestation can compute its round ID (`deriveRoundIdHex` in the SDK). Requests for one feed inside one tick share it. The round archive at `https://indexer.molpha.io` serves a round under `GET /v1/rounds/{roundId}`.
 
 ## What verification proves
 
-A successful verification proves that enough selected nodes from the named registry version signed exactly this payload. It does not prove the value is fresh enough, that it has not been used before, or that it is the source you expected. Those checks are yours: see the [consumer checklist](/verifiers/overview#consumer-checklist).
+A successful verification proves that at least `signaturesRequired` live members of the named registry version signed exactly this payload. Verifiers do not check which members the gateway selected: any quorum of live slots verifies. The gateway's committee selection spreads load across nodes and feeds settlement; it is not part of validity.
+
+It does not prove the value is fresh enough, that it has not been used before, or that it is the source you expected. Those checks are yours: see the [consumer checklist](/verifiers/overview#consumer-checklist).
 
 ## Round timing
 
@@ -62,15 +100,16 @@ The caller never supplies a timestamp. The gateway stamps each round with its ow
 timestamp = floor(nowMs / 100) * 100
 ```
 
-The tick (`ROUND_TICK_MS = 100`) is a protocol constant. Nodes reject a round whose timestamp is off the grid or outside their clock window.
+The tick (`ROUND_TICK_MS = 100` in the SDK) is a protocol constant, not configuration, and `GET /v1/info` does not report it. Nodes reject a round whose timestamp is off the grid or outside their clock window. Verifiers do not check the grid.
 
-- **One round per tick per feed.** A source at one quorum and registry version runs at most one round per tick, so at most 10 rounds per second.
-- **Requests in the same tick share the round.** Nodes run it once and every caller receives the same attestation. Each caller still pays for its own request.
-- **One request per tick per consumer.** A second request from the same consumer (or x402 payer) for the same source and quorum inside one tick gets HTTP `409`. Nothing is reserved; retry after one full tick (100 ms plus a little jitter).
+- **One round per tick per feed.** A feed (a source at one quorum and registry version) runs at most one round per tick, so at most 10 rounds per second.
+- **Requests in the same tick share the round.** Nodes run it once and every caller receives the same attestation. Each caller still spends its own quota unit or payment.
+- **One request per tick per consumer.** A second request from the same consumer (or x402 payer) for the same source and quorum inside one tick gets HTTP `409`. Nothing is reserved or spent, and an x402 payment authorization stays usable. Retry after one full tick, 100 ms plus a little jitter, rather than computing a tick boundary from your own clock.
 - **No idempotency key.** A retried request is a new round and spends quota or a payment again.
-- **Selection uses whole seconds.** Selection reads `timestamp / 1000`, so the committee for a source is the same for all ten ticks of a second.
+- **Load limits are separate.** A gateway at capacity answers `503` with `Retry-After`, and a consumer over its request rate gets `429`. Both happen before anything is reserved or spent.
+- **Selection uses whole seconds.** Committee selection reads `timestamp / 1000`, so the committee for a feed is the same for all ten ticks of a second.
 
-Chain clocks, `maxAge`, epochs and registry activation times are all in **seconds**. Compare them with `timestamp / 1000`.
+Chain clocks, `maxAge`, epochs and registry activation times are all in **seconds**. Compare them with `timestamp / 1000` (`timestampSeconds` in the SDK).
 
 ## Where an attestation goes
 
@@ -81,4 +120,4 @@ Chain clocks, `maxAge`, epochs and registry activation times are all in **second
 | Starknet | Your contract calls `verify(attestation, max_age)`. See [Verify on Starknet](/verifiers/starknet). |
 | Off-chain | Verify with the `molpha-verifier` Rust crate, or store it as an audit record. |
 
-The SDK and MCP server return the attestation together with ready-made verifier arguments for each chain. The SDK's TypeScript shape is in the [SDK reference](/sdk/reference#attestation).
+The SDK and the MCP server return the attestation together with ready-made verifier arguments for each chain.

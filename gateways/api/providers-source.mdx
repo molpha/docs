@@ -1,0 +1,9 @@
+---
+title: "Build a provider source for a symbol"
+sidebarTitle: Provider source
+openapi: "gateway-openapi.yaml GET /v1/providers/{providerId}/source"
+---
+
+Returns the source that the provider's own template gives one operation for one symbol, with its `sourceId`: what you send to an execute route to request that symbol. The provider's feeds are built by the same template, so asking for a feed's symbol by name gives the feed's `sourceId`.
+
+Only operations with a template answer; others are `404`, and a symbol the template does not accept is `400`. It is static: no chain, node or provider call.

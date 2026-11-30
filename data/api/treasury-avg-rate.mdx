@@ -1,0 +1,27 @@
+---
+title: "Average interest rate on Treasury securities"
+sidebarTitle: "Average interest rate on Treasury securities"
+openapi: "data-openapi.json GET /v1/data/treasury/avgRate"
+---
+
+Template `treasury.avgRate@1` · Reference data · U.S. Treasury rates · reads Web API
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/treasury/avgRate` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/treasury/avgRate/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/treasury/avgRate/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/treasury/avgRate/source?month=2026-10&security=bills"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/treasury/avgRate?month=2026-10&security=bills"
+```
+
+<Note>
+  Carry these notices when you show or pass the value on:
+
+  - Source: U.S. Department of the Treasury, Bureau of the Fiscal Service (Fiscal Data API).
+</Note>

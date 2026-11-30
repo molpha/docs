@@ -1,0 +1,21 @@
+---
+title: "Compound v3 market totals and rates"
+sidebarTitle: "Compound v3 market totals and rates"
+openapi: "data-openapi.json GET /v1/data/lending/compound/market"
+---
+
+Template `lending.compound.market@1` · Lending · totals and utilization · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/compound/market` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/compound/market/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/compound/market/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/compound/market/source?chain=ethereum&field=supplyRate&market=usdc"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/compound/market?chain=ethereum&field=supplyRate&market=usdc"
+```
