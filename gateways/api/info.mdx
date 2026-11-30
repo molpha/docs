@@ -3,3 +3,17 @@ title: "Get gateway identity"
 sidebarTitle: Info
 openapi: "gateway-openapi.yaml GET /v1/info"
 ---
+
+Returns the gateway's static identity and settings. It needs no authentication and makes no chain, node or database call.
+
+- `gatewayAuthority` and `gatewayPda`: the Gateway PDA (`["molpha_gateway", gatewayAuthority]` under `programId`) is what [RequestAuth](/gateways/overview#requestauth) and the [x402 memo](/access-models/x402#payment-memo) bind. The SDK reads it from here when you do not pass `gatewayAuthority`.
+- `programId`: the Molpha program this gateway settles against.
+- `network`: the CAIP-2 ID of the Solana cluster, the network of an x402 payment and the chain of a sign-in message.
+- `requestAuthWindowSeconds`: how far, in seconds, an `authTimestamp` may differ from the gateway clock.
+- `roundTimeoutSeconds`: the longest the gateway waits for a round. Set your client timeout above it.
+- `maxInflightRounds`: rounds the gateway runs at once. Beyond it, and a short queue, requests get `503` with `Retry-After`.
+- `sessionAuth`, `publicOrigin`, `sessionAppOrigins` and the session lifetimes: whether [sign-in sessions](/gateways/overview#sign-in-sessions) are served and on what terms. When `sessionAuth` is `false` the lifetimes are `0`.
+- `preview` and `previewChains`: whether [`POST /v1/source/preview`](/gateways/api/source-preview) is served, and the chains whose inputs it can run.
+- `data`: whether the [Molpha Data](/data/overview) routes are served.
+
+There is no tick field: the 100 ms round tick is a protocol constant that clients hardcode (`ROUND_TICK_MS` in the SDK).

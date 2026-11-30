@@ -55,7 +55,9 @@
             "group": "Concepts",
             "pages": [
               "concepts/feeds",
+              "concepts/sources",
               "concepts/chains",
+              "concepts/policies",
               "concepts/attestations",
               "concepts/registry-versions"
             ]
@@ -94,6 +96,7 @@
               "verifiers/evm",
               "verifiers/starknet",
               "guides/create-and-update",
+              "guides/policies",
               "verifiers/deployments"
             ]
           },
@@ -122,7 +125,8 @@
           {
             "group": "Gateway API",
             "pages": [
-              "gateways/overview"
+              "gateways/overview",
+              "gateways/archive"
             ]
           },
           {
@@ -138,7 +142,15 @@
             "pages": [
               "gateways/api/session-challenge",
               "gateways/api/session-create",
+              "gateways/api/session-status",
               "gateways/api/session-delete"
+            ]
+          },
+          {
+            "group": "Sources",
+            "pages": [
+              "gateways/api/source-preview",
+              "gateways/api/source-simulate"
             ]
           },
           {
@@ -148,53 +160,138 @@
               "gateways/api/nodes",
               "gateways/api/providers-list",
               "gateways/api/providers-get",
+              "gateways/api/providers-source",
               "gateways/api/health"
             ]
           },
           {
             "group": "Molpha Data API",
             "pages": [
-              "data/api/derive-source",
-              "data/api/read",
-              "data/api/read-batch",
-              "data/api/snapshot",
-              "data/api/verify"
+              "data/api/list-chains",
+              "data/api/list-templates",
+              "data/api/get-template",
+              "data/api/derive",
+              "data/api/dry-run",
+              "data/api/openapi"
             ]
           },
           {
             "group": "Data templates",
             "pages": [
-              "data/api/account-balance",
-              "data/api/chain-head",
-              "data/api/curve-price-oracle",
-              "data/api/dex-pool-price",
-              "data/api/dex-pool-reserves",
-              "data/api/dex-pool-snapshot",
-              "data/api/dex-pool-twap",
-              "data/api/erc4626-share-price",
-              "data/api/evm-storage",
-              "data/api/lending-aave-reserve",
-              "data/api/lending-aave-totals",
-              "data/api/lending-morpho-market",
-              "data/api/lst-rate",
-              "data/api/oracle-compare",
-              "data/api/position-aave-health",
-              "data/api/position-aave-liquidation-distance",
-              "data/api/position-morpho-health",
-              "data/api/price-median",
-              "data/api/supply-reconcile",
-              "data/api/token-snapshot",
-              "data/api/token-supply"
-            ]
-          },
-          {
-            "group": "Data discovery",
-            "pages": [
-              "data/api/get-template",
-              "data/api/health",
-              "data/api/list-chains",
-              "data/api/list-templates",
-              "data/api/openapi"
+              {
+                "group": "Token",
+                "pages": [
+                  "data/api/supply-reconcile",
+                  "data/api/token-controls",
+                  "data/api/token-snapshot",
+                  "data/api/token-supply"
+                ]
+              },
+              {
+                "group": "Wallet",
+                "pages": [
+                  "data/api/account-balance"
+                ]
+              },
+              {
+                "group": "DEX",
+                "pages": [
+                  "data/api/curve-price-oracle",
+                  "data/api/dex-ekubo-price",
+                  "data/api/dex-pool-price",
+                  "data/api/dex-pool-reserves",
+                  "data/api/dex-pool-snapshot",
+                  "data/api/dex-pool-twap",
+                  "data/api/price-median"
+                ]
+              },
+              {
+                "group": "Lending",
+                "pages": [
+                  "data/api/lending-aave-reserve",
+                  "data/api/lending-aave-totals",
+                  "data/api/lending-aave4-hub",
+                  "data/api/lending-aave4-spoke",
+                  "data/api/lending-compound-market",
+                  "data/api/lending-euler-vault",
+                  "data/api/lending-fluid-token",
+                  "data/api/lending-kamino-reserve",
+                  "data/api/lending-marginfi-bank",
+                  "data/api/lending-morpho-market",
+                  "data/api/lending-vesu-market"
+                ]
+              },
+              {
+                "group": "Position",
+                "pages": [
+                  "data/api/position-aave-health",
+                  "data/api/position-aave-liquidation-distance",
+                  "data/api/position-aave4-health",
+                  "data/api/position-morpho-health"
+                ]
+              },
+              {
+                "group": "Yield",
+                "pages": [
+                  "data/api/erc4626-share-price",
+                  "data/api/lst-rate",
+                  "data/api/savings-sky"
+                ]
+              },
+              {
+                "group": "Oracle",
+                "pages": [
+                  "data/api/oracle-compare"
+                ]
+              },
+              {
+                "group": "Derived",
+                "pages": [
+                  "data/api/dex-pool-twap-deviation",
+                  "data/api/lst-market-deviation",
+                  "data/api/oracle-staleness",
+                  "data/api/stable-depeg"
+                ]
+              },
+              {
+                "group": "Perps",
+                "pages": [
+                  "data/api/perp-gmx-funding",
+                  "data/api/perp-gmx-open-interest",
+                  "data/api/perp-hyperliquid-funding",
+                  "data/api/perp-hyperliquid-open-interest",
+                  "data/api/perp-hyperliquid-position-health",
+                  "data/api/perp-hyperliquid-price"
+                ]
+              },
+              {
+                "group": "Reference data",
+                "pages": [
+                  "data/api/energy-eia",
+                  "data/api/fx-reference",
+                  "data/api/lei-status",
+                  "data/api/macro-bea",
+                  "data/api/macro-bls",
+                  "data/api/random-drand",
+                  "data/api/rates-fomc-target",
+                  "data/api/rates-reference",
+                  "data/api/treasury-avg-rate",
+                  "data/api/treasury-debt",
+                  "data/api/treasury-par-yield"
+                ]
+              },
+              {
+                "group": "Chain",
+                "pages": [
+                  "data/api/chain-head"
+                ]
+              },
+              {
+                "group": "Raw state",
+                "pages": [
+                  "data/api/evm-storage"
+                ]
+              }
             ]
           }
         ]

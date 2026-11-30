@@ -1,0 +1,21 @@
+---
+title: "Stablecoin peg deviation"
+sidebarTitle: "Stablecoin peg deviation"
+openapi: "data-openapi.json GET /v1/data/stable/depeg"
+---
+
+Template `stable.depeg@1` · Derived · stablecoin peg · reads EVM, Solana
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/stable/depeg` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/stable/depeg/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/stable/depeg/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/stable/depeg/source?chain=ethereum&price=pool%3A0x3416cf6c708da44db2624d63ea0aaef7113527c6"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/stable/depeg?chain=ethereum&price=pool%3A0x3416cf6c708da44db2624d63ea0aaef7113527c6"
+```

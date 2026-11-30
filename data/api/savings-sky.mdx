@@ -1,0 +1,21 @@
+---
+title: "Sky savings rate"
+sidebarTitle: "Sky savings rate"
+openapi: "data-openapi.json GET /v1/data/savings/sky"
+---
+
+Template `savings.sky@1` · Yield · savings rate · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/savings/sky` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/savings/sky/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/savings/sky/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/savings/sky/source?chain=ethereum&field=apy&product=susds"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/savings/sky?chain=ethereum&field=apy&product=susds"
+```

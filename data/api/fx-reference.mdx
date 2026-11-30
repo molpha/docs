@@ -1,0 +1,28 @@
+---
+title: "Central bank reference exchange rate"
+sidebarTitle: "Central bank reference exchange rate"
+openapi: "data-openapi.json GET /v1/data/fx/reference"
+---
+
+Template `fx.reference@1` · Reference data · central bank exchange rates · reads Web API
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/fx/reference` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/fx/reference/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/fx/reference/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/fx/reference/source?currency=USD&date=2026-11-10&publisher=ecb"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/fx/reference?currency=USD&date=2026-11-10&publisher=ecb"
+```
+
+<Note>
+  Carry these notices when you show or pass the value on:
+
+  - Source: European Central Bank (ECB Data Portal). Euro foreign exchange reference rates are published for information purposes only.
+  - Source: Bank of Canada (Valet API), values as published. Bank of Canada exchange rates are indicative and not intended as the benchmark rate for executing foreign exchange trades.
+</Note>

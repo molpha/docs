@@ -5,10 +5,10 @@ description: "Connect an AI agent to Molpha over MCP and get its first threshold
 icon: "robot"
 ---
 
-Connect your agent to the hosted Molpha MCP server, look around without a wallet, then run a paid round signed by your own wallet. It takes about five minutes.
+Connect your agent to the hosted Molpha MCP server, look around without a wallet, then run a round paid and signed by your own wallet. It takes about five minutes.
 
 <Info>
-Prefer a server that holds its own signer and runs unattended? Use the [local stdio server](/mcp/local) instead. [MCP overview](/mcp/overview) compares the two.
+Prefer a server that holds its own signer and runs unattended? Use the [local stdio server](/mcp/local), `@molpha/mcp@0.2.0`, instead. [MCP overview](/mcp/overview) compares the two.
 </Info>
 
 <Steps>
@@ -27,35 +27,45 @@ Prefer a server that holds its own signer and runs unattended? Use the [local st
     ```json VS Code (.vscode/mcp.json)
     { "servers": { "molpha": { "type": "http", "url": "https://mcp.molpha.io/mcp" } } }
     ```
+
+    ```sh Local, read-only
+    claude mcp add molpha -- npx -y @molpha/mcp@0.2.0 --read-only
+    ```
     </CodeGroup>
+
+    The local server needs Node.js 24 or later.
   </Step>
 
   <Step title="Explore without a wallet">
     Read tools work straight away. Try:
 
-    > Use Molpha to show the current capabilities: registry version, node count, chains and verifier addresses. Then derive the sourceId for `https://api.drand.sh/public/1000` at `$.round`. Make no writes.
+    > Use Molpha to show the current capabilities: registry version, node count, chains and verifier addresses. Then build a source that reads the JSON number at `$.round` from `https://api.drand.sh/public/1000` with 0 decimals, and derive its sourceId. Make no writes.
+
+    The agent writes a [source](/concepts/sources) document and `derive_source_id` validates it. For this source the ID is `0xb40f93879f3c4813045b3861e4fd6d57ea064e9ea6c6a4dd3f16906b214ffcac`; a different ID means the document differs, for example in its decimals. `simulate_source` and `analyze_source` check a source's logic without running a round.
   </Step>
 
   <Step title="Fund a testnet wallet">
-    Paid rounds are signed by **your** wallet, never by the server. Use a dedicated devnet wallet (`solana-keygen new --outfile devnet-keypair.json` creates one) with a little Devnet USDC from [Circle's faucet](https://faucet.circle.com/) (choose **USDC** on **Solana Devnet**). `get_x402_status` in the next step shows the exact price and your balance. The wallet needs no SOL for an x402 round: the gateway's facilitator pays the network fee.
+    Paid rounds are signed by **your** wallet, never by the server. Use a dedicated devnet wallet (`solana-keygen new --outfile devnet-keypair.json` creates one) with a little Devnet USDC from [Circle's faucet](https://faucet.circle.com/) (choose **USDC** on **Solana Devnet**). A round at quorum 3 costs 0.10 USDC on the current deployment, and `get_x402_status` in the next step shows the exact price and your balance. The wallet needs no SOL for an x402 round: the gateway's facilitator pays the network fee.
   </Step>
 
   <Step title="Run a pay-per-request round">
     Ask for a quote first, then the round:
 
-    > Call `get_x402_status` for 3 signatures with payer `<your wallet address>` and tell me the price. Then run `prepare_x402_round` for the same source with 3 signatures for the EVM chain and give me the transaction to sign.
+    > Call `get_x402_status` for 3 signatures with payer `<your wallet address>` and tell me the price. Then run `prepare_x402_round` for the same source with 3 signatures and the `evm` chain, and give me the transaction to sign.
 
     Sign the returned USDC transfer with your wallet and **do not broadcast it**. [Sign, don't send](/mcp/hosted#pay-per-request-x402) has a short Node script for this. A prepared payment is valid for about a minute; if it lapses, prepare again. Pass the signed transaction to `execute_x402_round`: the gateway settles the payment and returns the signed attestation, verifier arguments and a payment receipt.
+
+    Each paid call is a new round, and there is no idempotency key. If a call fails with an unclear error, check `get_x402_status` before paying again.
   </Step>
 
   <Step title="Use the attestation, not the summary">
-    The trust anchor is the signed attestation the tool returns, not the agent's prose. Verify it in your contract or service before acting on the value. See [Verify on EVM](/verifiers/evm).
+    The trust anchor is the signed attestation the tool returns, not the agent's prose. Verify it in your contract or service before acting on the value: the EVM verifier `0xae75409cb23EB85023d23A7AE37B322e53B9d485` is deployed on Sepolia, Arbitrum Sepolia, Base Sepolia, Avalanche Fuji and BNB Smart Chain testnet. See [Verify on EVM](/verifiers/evm). To publish it to a Solana feed, use `prepare_submit_attestation` and `send_signed_transaction`.
   </Step>
 </Steps>
 
 ## Already have a subscription?
 
-Sign in with your wallet instead of paying per round: `begin_session` returns a text message, your wallet signs it, `complete_session` returns a session token, and `execute_subscription_round` runs rounds against your plan. The wallet must be the subscription owner or one of its [delegates](/access-models/delegates). See [Sign in with your wallet](/mcp/hosted#sign-in-with-your-wallet-siwx).
+Sign in with your wallet instead of paying per round: `begin_session` returns a text message, your wallet signs it, `complete_session` returns a session token, and `execute_subscription_round` runs rounds against your plan. The wallet must be the subscription owner or one of its [delegates](/access-models/delegates). Run `describe_access` first to check. See [Sign in with your wallet](/mcp/hosted#sign-in-with-your-wallet-siwx).
 
 ## Next steps
 

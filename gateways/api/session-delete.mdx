@@ -3,3 +3,9 @@ title: "Sign out"
 sidebarTitle: Session sign-out
 openapi: "gateway-openapi.yaml DELETE /v1/session"
 ---
+
+Ends the session the bearer token belongs to. It always answers `204`, whether or not the token named a live session, so the response says nothing about which tokens exist.
+
+<Note>
+Served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`; otherwise this route returns `404`.
+</Note>

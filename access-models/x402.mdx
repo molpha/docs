@@ -39,9 +39,26 @@ Request and response schemas are in the [HTTP API reference](/gateways/api/x402-
 price = x402_round_base + (signatures_required + redundancy_buffer) × reward_per_signature
 ```
 
-The amount is in USDC base units. `x402_round_base` and `reward_per_signature` come from the on-chain `ProtocolConfig`, and `redundancy_buffer` from the current registry, so the whole selected group is paid for. `GET /v1/x402/status` returns a quote.
+The amount is in USDC base units (6 decimals). `x402_round_base` and `reward_per_signature` come from the on-chain `ProtocolConfig`, and `redundancy_buffer` from the current registry, so the whole selected group is paid for. [`GET /v1/x402/status`](/gateways/api/x402-status) returns a quote.
+
+On devnet `x402_round_base` is 0.05 USDC, `reward_per_signature` 0.01 USDC and the redundancy buffer 2:
+
+| `signatures_required` | Price |
+| --- | --- |
+| 3 (the minimum) | 0.10 USDC |
+| 4 | 0.11 USDC |
+| 5 (the current node count) | 0.12 USDC |
 
 `payTo` is the **protocol treasury**: the `ProtocolConfig` PDA, whose USDC token account receives the payment. It is never the gateway, and the gateway takes no fee. Treasury income is later swept into the epoch reward pool for nodes.
+
+| Devnet | Value |
+| --- | --- |
+| Network | `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` |
+| USDC mint (`asset`) | `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU` |
+| `payTo` (`ProtocolConfig` PDA) | `4JTZPw9bBRnXggvau4bnUSh6SjRKyvTythDLC5npq5Mp` |
+| Treasury USDC account | `4x55Fm554vpmF51jqNe9mQ2nTvesyAY88mkwnqtvJJuL` |
+
+Always sign what the `402` advertises rather than these constants: the amount, payee and memo come from chain state at the time of the request.
 
 ## Payment memo
 
@@ -52,15 +69,16 @@ keccak256("MOLPHA_X402_REQUEST_V1" || program_id || gateway_pda || source_id
           || u8(signatures_required) || u32_be(registry_version))
 ```
 
-It binds the payment to the program, the gateway, the source, the quorum and the registry version. It does not name a round, because the gateway assigns the round's timestamp only after it has verified the payment. Sign exactly the memo and fee payer the gateway advertised.
+It binds the payment to the program, the gateway, the source, the quorum and the registry version. It does not name a round, because the gateway assigns the round's timestamp only after it has verified the payment. A payment therefore fits any round of that feed, and the gateway stops reuse by recording each payment once it has been used. Sign exactly the memo and fee payer the gateway advertised.
 
 ## Retries and failures
 
-- **One payment, one round.** A payment is recorded once used; replaying it is rejected.
+- **One payment, one round.** A payment is recorded once used; sending it again is `409`.
 - **No idempotency key.** A retried request is a new round and needs a new payment once the first one has been used.
+- **Shared rounds are paid per caller.** Requests for one feed inside one 100 ms tick share one round; each payer still pays for its own request.
 - **`409` costs nothing.** You already have a round for this source and quorum in the current 100 ms tick, or this payment already reserved a round. Nothing is reserved and an unused payment stays usable. Retry after one tick. See [round timing](/concepts/attestations#round-timing).
-- **`503` at capacity costs nothing.** When the gateway is at capacity it refuses before reading the request.
-- **A failed round is not charged, but the payment is used.** If the round reaches the nodes and fails, the payment is not settled, but the gateway will not accept it again. Sign a new payment to retry.
+- **`503` at capacity costs nothing.** When the gateway is at capacity it refuses with `Retry-After` before reading the request.
+- **A failed round is voided, not refunded.** Once the round has been sent to the nodes, a failure voids it: the gateway never settles the payment, so no USDC moves and there is nothing to refund, but it will not accept that payment again. Sign a new payment to retry.
 - **An unclear outcome is not a reason to pay again.** After an ambiguous `5xx` or a dropped connection, check your USDC account for the payment's memo before paying for the round again.
 
 | Status | Meaning |
@@ -68,7 +86,7 @@ It binds the payment to the program, the gateway, the source, the quorum and the
 | `402` | Payment missing or rejected (inspect `PAYMENT-REQUIRED`), or the source itself is paywalled (`extensions.upstream`) |
 | `400` | Invalid request, including a stale `registry_version` or an out-of-range quorum |
 | `409` | Duplicate round in this tick, or payment already used for a round |
-| `503` | Gateway at capacity, too few nodes accepted, round timeout, or payment outcome uncertain |
+| `503` | Gateway at capacity (before anything is read), facilitator unavailable, too few nodes accepted, round timeout, or settlement not confirmed (the body names the reason; check your account before paying again) |
 
 ## Paywalled API sources
 

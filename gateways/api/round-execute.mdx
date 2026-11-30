@@ -3,3 +3,76 @@ title: "Execute a subscription round"
 sidebarTitle: Round execute
 openapi: "gateway-openapi.yaml POST /v1/round/execute"
 ---
+
+Runs a round paid by a subscription, for the subscription owner or one of its [delegates](/access-models/delegates), and returns the signed attestation. The response has the same shape as [`POST /v1/x402/execute`](/gateways/api/x402-execute). The [SDK](/sdk/gateway-api) builds and signs this request for you.
+
+Authenticate with **one** of:
+
+- **RequestAuth** in the body: `consumerAuthority`, `subscriptionOwner`, `authTimestamp` (unix seconds) and `authSig`. See [RequestAuth](/gateways/overview#requestauth).
+- **A session token**: `Authorization: Bearer <token>` from [`POST /v1/session`](/gateways/api/session-create), with no `authSig` or `authTimestamp`. `consumerAuthority` and `subscriptionOwner` may then be left out; if sent, they must match the session.
+
+Sending both is `400`.
+
+```json Request body (RequestAuth)
+{
+  "consumerAuthority": "<owner or delegate, base58>",
+  "subscriptionOwner": "<owner, base58>",
+  "authTimestamp": 1796074020,
+  "authSig": "<Ed25519 signature, base58 or 0x-hex>",
+  "signaturesRequired": 3,
+  "registryVersion": 5,
+  "source": {
+    "v": "1",
+    "inputs": {
+      "r": {
+        "kind": "http",
+        "read": {
+          "method": "POST",
+          "url": "https://api.hyperliquid.xyz/info",
+          "headers": {},
+          "body": { "contentType": "application/json", "text": "{\"type\":\"metaAndAssetCtxs\"}" }
+        },
+        "decode": {
+          "format": "json",
+          "fields": {
+            "name": { "path": "$[0].universe[0].name" },
+            "markPx": { "path": "$[1][0].markPx" }
+          }
+        }
+      }
+    },
+    "assert": [{ "op": "eq", "args": [{ "ref": "r.name" }, { "str": "BTC" }] }],
+    "transform": { "mode": "dec", "op": "num", "args": [{ "ref": "r.markPx" }] },
+    "output": { "type": "int256", "decimals": "18" },
+    "aggregation": { "mode": "tolerance", "rule": "median", "maxDeviationBps": "25", "maxAgeMs": "10000" }
+  }
+}
+```
+
+## What the gateway does
+
+1. Validates the request and the `source`, and derives the `sourceId` (a `sourceId` you send is only compared with it: `400` on a mismatch).
+2. Verifies RequestAuth or resolves the session token, before any chain read (`401` on failure, at no cost).
+3. Checks the registry version, the quorum, and the subscription and delegate on chain (`400`, `403`).
+4. Stamps the round on the 100 ms grid and reserves one unit of quota. A second request from you for the same source and quorum in this tick is `409`, with nothing reserved.
+5. Dispatches the round to the selected nodes and returns the aggregate signature. If the round fails, the quota unit is returned.
+
+Requests for the same source, quorum and registry version inside one tick share one round: the nodes run it once, and each caller spends its own quota unit. A retry is a new round. See [Round timing](/gateways/overview#round-timing).
+
+## Validation
+
+| Field | Rule |
+| --- | --- |
+| `signaturesRequired` | At least the protocol minimum and at most the current node count (`400`); at most the subscription's `max_signers` (`403`) |
+| `registryVersion` | Must equal the current on-chain registry version |
+| `source` | A complete [source document](/concepts/feeds#source): every key present, every number a string, 1 to 4 inputs, at most 8 KB canonical. A violation is `400` and names the path |
+| Chain inputs | Only chains this gateway enables, with `finality` and `lagMs` inside the chain's bounds. See [Chain data sources](/concepts/chains) |
+| `source.aggregation` | `null` for exact mode, or [tolerance mode](/concepts/feeds#exact-and-tolerance-mode): rule `median`, an `int256` output, `maxAgeMs` above 0, `signaturesRequired` at least 3 |
+| `encKeyBundle` | Optional. For a private source, one envelope per registry node; each selected node receives only its own |
+| `requireProvider` | The source must name its provider in `provenance`, and the provider must be an active signer of the registry version. None is registered on devnet yet, so this is `400` there |
+
+## Paywalled sources and providers
+
+For a source that is itself x402-paywalled, set `x402Source`. The gateway answers `402` with the eligible nodes in `extensions.upstream` and reserves no quota. Resend with one caller-signed authorization per eligible node in `sourcePayments`. Those payments go to the source, never to Molpha; the round itself is covered by the subscription.
+
+On an integrated provider's `api_key` host ([`GET /v1/providers`](/gateways/api/providers-list)), the gateway supplies the credential. Use a route the provider lists, method `GET`, no headers or body, a single `http` input and tolerance aggregation. When the gateway's call budget for that provider is spent, the answer is `503` and no quota is used.

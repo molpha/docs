@@ -1,30 +1,43 @@
 ---
 title: "Access and payments"
 sidebarTitle: "Overview"
-description: "Subscriptions for feed producers; for agents, choose Delegate or x402 pay-per-request."
+description: "Pay for rounds with a subscription (for the owner and its delegates) or per request with x402."
 ---
 
-Molpha gives producers a monthly subscription and gives agents two practical ways to request verified data.
+Molpha has two ways to pay for a round: a **subscription**, prepaid in USDC and shared by the owner and the delegates it adds, or **x402**, one USDC payment per round with no account at all. A subscription caller proves who it is on every request with a RequestAuth signature or, instead, with a sign-in session.
 
 ## Choose by workflow
 
 | Access model | Best for | Who pays | What it buys |
 | --- | --- | --- | --- |
-| **Subscriptions** | Teams that publish and maintain feeds | Subscription owner | Monthly plan, delegates, gateway rounds counted against the subscription's round quota |
-| **Delegate** | Autonomous agents under an existing subscription | Subscription owner (prepaid plan) | Hot agent key can request rounds under a request cap |
-| **x402** | Agents paying per request with no monthly plan | The caller, per round | One round at the protocol price, paid with an x402 v2 USDC payment to the protocol treasury |
+| **Subscription** | Teams that publish and maintain feeds, backends and keepers | Subscription owner, 20 USDC per 30-day term (Basic plan) | A round quota per term, shared by the owner and its delegates |
+| **Delegate** | Agents and services under an existing subscription | The subscription owner (prepaid) | A hot key that requests rounds under a cap the owner sets |
+| **x402** | Agents and one-off callers with no plan | The caller, per round | One round at the protocol price (0.10 USDC at quorum 3 on devnet), paid to the protocol treasury |
 
 <Note>
 **x402** is the HTTP payment loop (`402 Payment Required`). Each verified payment authorizes exactly one round. There is no escrow account: the payment goes straight to the protocol treasury.
 </Note>
 
+## How a subscription caller authenticates
+
+Both options authorize the same thing, use of the subscription on [`POST /v1/round/execute`](/gateways/api/round-execute). Send one or the other, never both.
+
+| | **RequestAuth** | **Sign-in session** |
+| --- | --- | --- |
+| What you send | `authSig` and `authTimestamp` (unix seconds) in every request body | `Authorization: Bearer <token>` |
+| Signing | An Ed25519 signature per request, by the owner or delegate key | One signed sign-in message (SIWS) per session |
+| Lifetime | 60 seconds around the gateway clock on devnet | 30 minutes by default on devnet, never past the subscription term |
+| Suits | Backends and the SDK, which hold the key | Wallets, browsers and hosted agents that should not sign every request |
+
+Either way the gateway reads the subscription and the delegate from chain for every round. See [Authentication](/gateways/overview#authentication).
+
 ## Agents: pick one of two
 
 ```mermaid
 flowchart TD
-    A["Does a subscription owner already pay for this agent?"] -->|Yes| B["Use Delegate"]
+    A["Does a subscription owner already pay for this agent?"] -->|Yes| B["Use a delegate"]
     A -->|No| C["Use x402"]
-    B --> D["Owner adds Delegate PDA\nAgent signs RequestAuth\nGateway: /v1/round/execute"]
+    B --> D["Owner adds a Delegate account\nAgent signs RequestAuth or signs in\nGateway: /v1/round/execute"]
     C --> E["Agent signs an x402 USDC payment\nPayment is the authorization\nGateway: /v1/x402/execute"]
 ```
 
@@ -32,20 +45,20 @@ flowchart TD
 | --- | --- | --- |
 | Requires subscription | Yes | No |
 | On-chain account | `Delegate` `["molpha_delegate", owner, delegate]` | None |
-| Who authorizes requests | Hot `delegate` pubkey, with `RequestAuth` (`authSig` + `authTimestamp`) or, where the gateway enables it, a sign-in session | The x402 payment itself; no `RequestAuth` |
-| Paid by | Prepaid subscription | One USDC payment to the protocol treasury per round |
+| Who authorizes requests | The delegate key, with RequestAuth or a sign-in session | The x402 payment itself |
+| Paid by | The prepaid subscription | One USDC payment to the protocol treasury per round |
 | Caps | `max_data_requests` per subscription term, enforced by the gateway | One payment authorizes one round |
 | Gateway route | `POST /v1/round/execute` | `POST /v1/x402/execute` |
 
 ## Who needs one
 
-Only callers that **request new rounds** need a subscription, a delegate or an x402 payment. Reading a Solana `Feed` account or verifying an attestation is free and needs none of them.
+Only callers that **request new rounds** need a subscription, a delegate or an x402 payment. Reading a Solana `Feed` account, verifying an attestation, or looking a round up in the [round archive](/gateways/archive) is free and needs none of them.
 
 ## Next steps
 
 <CardGroup cols={3}>
   <Card title="Subscriptions" icon="calendar-check" href="/access-models/subscriptions">
-    Monthly USDC plans and quota.
+    Plans, quota and terms.
   </Card>
   <Card title="Delegates" icon="user-check" href="/access-models/delegates">
     Hot agent keys under a subscription.

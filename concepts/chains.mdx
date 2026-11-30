@@ -4,7 +4,7 @@ sidebarTitle: "Chain data sources"
 description: "Read contract state and accounts from Ethereum, Base, Polygon, Arbitrum, Solana and other chains in a source, and choose a finality that every node agrees on."
 ---
 
-A source can read chain state as well as HTTP APIs. An input of kind `evm`, `starknet` or `svm` names a chain by its CAIP-2 id, never an RPC endpoint: each node reads through its own providers, so no single operator or provider sits in every node's read path. For how an input fits into a source, see [Sources and feeds](/concepts/feeds#source).
+A source can read chain state as well as HTTP APIs. An input of kind `evm`, `starknet` or `svm` names a chain by its CAIP-2 id, never an RPC endpoint: each node reads through its own providers, so no single operator or provider sits in every node's read path. For how an input fits into a source, see [Source format](/concepts/sources#inputs).
 
 ## What a source can read
 
@@ -12,7 +12,7 @@ A source can read chain state as well as HTTP APIs. An input of kind `evm`, `sta
 | --- | --- | --- |
 | `evm` | A contract call (`sig` and `args`, or raw `data`), a storage slot, or an account balance | `abi` |
 | `starknet` | A contract call or a storage slot | `felts` |
-| `svm` | An account's data, or a token mint's supply | `layout`, or none for `tokenSupply` |
+| `svm` | An account's data, an account's metadata (`accountInfo`: `lamports`, `owner`, `executable`, `space`), or a token mint's supply | `layout` for account data; none for `accountInfo` and `tokenSupply` |
 
 ```ts
 import { defineSource, sx } from "@molpha/sdk";
@@ -37,7 +37,7 @@ Starknet addresses, keys and calldata are canonical felts: `0x`, lowercase hex, 
 
 ## One block for every node (EVM and Starknet)
 
-Nodes do not each read "the latest block": they would disagree, and exact mode needs every node to sign the same bytes. Instead the round's timestamp fixes the block. For a round at time `t` the nodes read the newest block at or before `t - lagMs` that is also final enough, so every honest node derives the same block number and reads the same state, whichever of its endpoints answers. That is why a value that changes every few minutes, such as a price oracle's answer, can be signed in **exact** mode when it is read on-chain.
+Nodes do not each read "the latest block": they would disagree, and exact mode needs every node to sign the same bytes. Instead the round's timestamp fixes the block. For a round at time `t` the nodes read the newest block at or before `t - lagMs` that is also final enough, so every honest node derives the same block number and reads the same state, whichever of its endpoints answers. That is why a value that changes every few minutes, such as a price oracle's answer, can be signed in **exact** mode when it is read on-chain. A transform can refer to the pinned block as `$block` when the source has exactly one chain input.
 
 `finality` has three parts:
 
@@ -124,6 +124,18 @@ The list is published with the SDK (`CHAIN_LIST`, checked by `checkChains`) and 
 | Solana devnet | `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` | `finalized` (maxAgeMs ≥ 20 s), `confirmed` (maxAgeMs ≥ 10 s) | ≤ 60 min |
 
 The Solana id is `solana:` followed by the first 32 characters of the cluster's genesis hash.
+
+## Chains enabled on gateway.molpha.io
+
+On 2026-11-30 the public gateway accepted chain inputs on these chains (`http` inputs need no chain):
+
+| Kind | Chains |
+| --- | --- |
+| EVM | Ethereum (`eip155:1`), Ethereum Sepolia (`eip155:11155111`), Base (`eip155:8453`), Base Sepolia (`eip155:84532`), Arbitrum One (`eip155:42161`), Polygon PoS (`eip155:137`), BNB Smart Chain (`eip155:56`), Monad (`eip155:143`), HyperEVM (`eip155:999`) |
+| Starknet | Starknet (`starknet:SN_MAIN`), Starknet Sepolia (`starknet:SN_SEPOLIA`) |
+| Solana | Solana mainnet (`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`), Solana devnet (`solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`) |
+
+The current list is `previewChains` in [`GET /v1/info`](/gateways/api/info). A source can read mainnet state even though the Molpha program runs on Solana devnet: the chain an input reads and the chain an attestation is verified on are independent.
 
 ## Which chains a gateway and its nodes serve
 

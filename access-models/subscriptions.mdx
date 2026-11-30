@@ -1,54 +1,79 @@
 ---
 title: "Subscriptions"
-description: "Monthly USDC access for creating and maintaining Molpha feeds."
+description: "Prepaid USDC access: a round quota per 30-day term for the owner and its delegates."
 ---
 
-Subscriptions are the producer access model. A subscription lets a wallet, and the delegates it adds, request signed rounds through a gateway. The gateway counts those rounds against the subscription's round quota.
+A subscription lets a wallet, and the delegates it adds, request signed rounds through a gateway. The owner pays the plan price in USDC on Solana; the gateway counts rounds against the plan's quota for each 30-day term.
 
-## Use subscriptions when
+## Use a subscription when
 
 - You publish a feed that other users or contracts consume.
-- You need ongoing quota instead of one-off requests.
-- You want to manage delegates under one plan.
+- You need ongoing quota instead of one-off payments.
+- You want agents or services to spend one plan through [delegates](/access-models/delegates).
 - You operate a backend or keeper that updates Solana feed accounts.
 
-## Flow
+## Plans
 
-1. Fund the owner wallet with Solana Devnet SOL and Devnet USDC from [Circle's faucet](https://faucet.circle.com/) (select **USDC** on **Solana Devnet**).
-2. Fetch the current plan price.
-3. Subscribe with an explicit `maxPriceUsdc` safety bound.
-4. Build the `source`. Its canonical hash is the `sourceId`; there is no separate feed ID to derive.
-5. Request signed updates through the gateway.
-6. Submit verified updates to Solana when you maintain a public feed account.
+On devnet one plan is open, **Basic**:
+
+| Term | Basic |
+| --- | --- |
+| Price (`subscription_price`) | 20 USDC per 30-day term |
+| Highest quorum (`max_signers`) | 5 |
+| Delegates (`max_delegates`) | 100 |
+| Round quota per term (`max_rounds`) | 100,000,000 |
+
+These are the values of the on-chain `Plan` account. Read them before you pay: `getPlan` returns the live terms, and the program charges the price stored on chain at the moment you subscribe.
+
+| Field | Meaning |
+| --- | --- |
+| `subscription_price` | USDC per term, in base units (6 decimals) |
+| `max_signers` | Highest quorum a round may request under the subscription |
+| `max_delegates` | Delegates the owner may add |
+| `max_rounds` | Rounds per term, owner and delegates together |
+| `private_api_enabled` | Stored on chain; the gateway does not currently enforce it |
+| `is_active` | An inactive plan cannot be subscribed to or extended (`PlanNotActive`) |
+
+## Subscribe
+
+1. Fund the owner wallet with devnet SOL and devnet USDC from [Circle's faucet](https://faucet.circle.com/) (select **USDC** on **Solana Devnet**). The devnet USDC mint is `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`.
+2. Read the plan price.
+3. Subscribe with an explicit `maxPriceUsdc` bound. The SDK aborts before sending the transaction if the live price is higher.
 
 ```ts
 import { PlanType } from "@molpha/sdk";
 
 const plan = await sdk.solana.getPlan(PlanType.Basic);
 
-await sdk.solana.subscribe(PlanType.Basic, {
+const { signature, pricePaid } = await sdk.solana.subscribe(PlanType.Basic, {
   maxPriceUsdc: plan.subscriptionPrice,
 });
 ```
 
-## What a plan controls
+`sdk` is a `MolphaSDK` built with the owner's wallet (see the [SDK overview](/sdk/overview)). `subscribe` and `extendSubscription` transfer the plan price from the owner's USDC account to the protocol treasury. Then request rounds through the gateway: see the [SDK gateway client](/sdk/gateway-api).
 
-| Field | Meaning |
-| --- | --- |
-| `subscription_price` | Monthly USDC price in atomic units |
-| `max_signers` | Highest quorum the plan can request (copied onto the subscription) |
-| `max_delegates` | Max delegated authorities the owner may add |
-| `max_rounds` | Round quota per subscription term (copied onto the subscription) |
-| `private_api_enabled` | Plan flag stored on chain; the gateway does not currently enforce it. |
-| `is_active` | An inactive plan cannot be subscribed to or extended (`PlanNotActive`) |
+## Terms and quota
 
-The `Subscription` account copies `max_rounds`, `max_signers` and `max_delegates` from the plan at subscribe time, and stores `valid_until`. `subscribe` sets `valid_until` to 30 days from now. `extend_subscription` adds 30 days to it, or sets it to 30 days from now when the subscription has lapsed. Extending does not copy the plan limits again.
+- `subscribe` sets `valid_until` to 30 days from now and copies `max_rounds`, `max_signers` and `max_delegates` from the plan onto the `Subscription` account.
+- `extendSubscription` adds 30 days to `valid_until`, or sets it to 30 days from now when the subscription has lapsed. It does not copy the plan limits again.
+- The program records no usage. The gateway counts rounds per **term**: the 30-day steps counted back from `valid_until`. The counter resets when a new term begins, and prepaying more months does not add quota to the current term.
+- Every round reserves one unit when the gateway stamps it. A round that fails gives its unit back; a `409`, `429` or capacity `503` never takes one. Requests from several callers that share one round each spend their own unit.
+- When the quota is used up, or the subscription has lapsed, the gateway answers `403`.
 
-The program records no usage: the gateway counts rounds per 30-day term (see [Admission](/gateways/overview#admission)). Prepaying more months does not add quota to the current term. When the quota is exhausted or the subscription is inactive, the gateway answers `403`.
+[`GET /v1/session`](/gateways/api/session-status) shows the current term's usage, owner-wide and for the signed-in key, and when the term ends.
+
+## Authenticate rounds
+
+A subscription caller (the owner or a delegate) authenticates each round on [`POST /v1/round/execute`](/gateways/api/round-execute) with either:
+
+- **RequestAuth**: an Ed25519 signature by the caller's key in every request (`authSig`, with `authTimestamp` in unix seconds). The SDK signs it for you.
+- **A sign-in session**: sign one Sign-In-With-Solana message, then send `Authorization: Bearer <token>` until the token expires. This suits wallets and hosted agents.
+
+See [Authentication](/gateways/overview#authentication).
 
 ## Consumer note
 
-Consumers do not need a subscription to read an existing feed or verify a signed payload. They only need the payload, the verifier address/program, and their own freshness policy.
+Consumers do not need a subscription to read an existing feed or verify a signed payload. They need the payload, the verifier address or program, and their own freshness policy.
 
 ## Next steps
 

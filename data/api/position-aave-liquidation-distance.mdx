@@ -1,5 +1,21 @@
 ---
 title: "Aave v3 distance to liquidation"
 sidebarTitle: "Aave v3 distance to liquidation"
-openapi: "data-openapi.json GET /v1/{chain}/lending/{market}/positions/{user}/liquidation"
+openapi: "data-openapi.json GET /v1/data/position/aave/liquidationDistance"
 ---
+
+Template `position.aave.liquidationDistance@1` · Position · distance to liquidation · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/position/aave/liquidationDistance` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/position/aave/liquidationDistance/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/position/aave/liquidationDistance/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/position/aave/liquidationDistance/source?chain=ethereum&user=0xedfa9614cb7c2b52b5180294d7736abb50dfbac1"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/position/aave/liquidationDistance?chain=ethereum&user=0xedfa9614cb7c2b52b5180294d7736abb50dfbac1"
+```

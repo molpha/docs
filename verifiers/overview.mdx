@@ -4,49 +4,63 @@ sidebarTitle: "Overview"
 description: "One attestation, three verifier implementations: what each checks and what stays your responsibility."
 ---
 
-Every Molpha verifier runs the same [verification pipeline](/protocol/cryptography#the-verification-pipeline) over the same bytes: re-derive the round's selection set, add up the public keys of the nodes that signed, and check one Schnorr signature over the [signed message](/concepts/attestations#the-signed-message). The message has no `chainId`, which is why one attestation verifies everywhere.
+Every Molpha verifier runs the same [verification pipeline](/protocol/cryptography#the-verification-pipeline) over the same bytes: check the quorum, add up the registered public keys of the slots set in `signersBitmap`, and check one Schnorr signature over the [signed message](/concepts/attestations#the-signed-message). The message has no `chainId`, which is why one attestation verifies everywhere.
+
+Verifiers do not check which nodes the round was assigned to. Any `signaturesRequired` live slots of the named registry version verify, and every set bit must name a live slot. Committee selection exists for load balancing, epoch tickets and slashing; see [Node selection](/protocol/cryptography#node-selection).
 
 ## Pick your chain
 
 | | [Solana](/verifiers/solana) | [EVM](/verifiers/evm) | [Starknet](/verifiers/starknet) |
 | --- | --- | --- | --- |
-| Entry point | `submit_attestation` writes a `Feed` account; the `molpha-verifier` crate verifies in Rust | `verify(attestation, maxAge) → (bool, uint8)` | `verify(attestation, max_age) → (bool, u8)` |
-| State | Canonical registry, feeds, subscriptions | Mirror of node keys only | Mirror of node keys only |
+| Entry point | `submit_attestation` verifies and writes a `Feed` account; the `molpha-verifier` crate verifies in Rust | `verify(attestation, maxAge) → (bool, uint8)` | `verify(attestation, max_age) → (bool, u8)` |
+| State | Canonical registry (node and provider slots), feeds, subscriptions | Mirror of the node keys | Mirror of the node keys |
 | On rejection | Instruction fails with an error code | Returns `(false, code)`, never reverts | Returns `(false, code)`, never panics |
-| Freshness | Program enforces a window; crate takes no clock | Optional `maxAge` (seconds) | Optional `max_age` (seconds) |
+| Freshness | Program enforces a window; the crate takes no clock | Optional `maxAge` (seconds) | Optional `max_age` (seconds) |
+| Provider signers | Supported; `verify_provenance` pins one | Not supported | Not supported |
 
-The Starknet verifier is a port of the EVM pipeline, and parity tests check that unmodified EVM-produced signatures verify on Cairo.
+The EVM and Starknet verifiers return the same result code for the same input. Their registries copy the Solana node set slot for slot; see [Registry versions](/concepts/registry-versions#how-evm-and-starknet-mirror-solana).
 
 ## What the verifiers check
 
 | Check | EVM / Starknet `verify` | Solana `submit_attestation` | `molpha-verifier` crate |
 | --- | :-: | :-: | :-: |
-| Registry version exists and has nodes | ✓ | ✓ | ✓ (caller supplies the registry) |
-| Non-zero `signaturesRequired` | ✓ | ✓ (at least the protocol `min_signers`, never below 3) | — |
-| Signer count ≥ `signaturesRequired` | ✓ | ✓ | ✓ |
-| Signers inside the derived selection set | ✓ | ✓ | ✓ |
+| Registry version exists | ✓ | ✓ (the `Registry` PDA of that version) | ✓ (caller supplies the registry) |
+| `signaturesRequired` is not zero | ✓ | ✓ (at least the protocol `min_signers`, 3 on this deployment) | ✓ |
+| Set bits ≥ `signaturesRequired` | ✓ | ✓ | ✓ |
+| Every set bit names a live slot | ✓ | ✓ | ✓ |
+| At most one provider bit | — (no provider slots) | ✓ | ✓ |
+| Node signers ≤ node quorum + redundancy buffer | — | ✓ | — |
 | Aggregate Schnorr signature | ✓ | ✓ | ✓ |
 | Signature scalar in range | ✓ | ✓ | ✓ |
-| Registry version still accepted at the round's time | ✓ (60 s grace after a successor activates) | ✓ (grace period at cluster time) | — |
+| Registry version still accepted at the round's time | ✓ (60 s grace after a successor activates) | ✓ (grace period, at cluster time and at the round's time) | `solana::verify_attestation` only |
 | Freshness | When `maxAge` > 0 | Always (settlement window) | — |
 | Newer than the last accepted value | — | ✓ (per feed) | — |
+| Committee selection | — | — | — |
 
-<Warning>
-The `molpha-verifier` crate accepts `signaturesRequired = 0`. If you call the crate directly, enforce your own minimum quorum before trusting the result.
-</Warning>
+A bit names a live slot when the registry version has a key in that slot. A slot past the last one, or a hole left by a removed node, fails: `BAD_QUORUM` on EVM and Starknet, `InvalidSignersBitmap` on Solana.
+
+## Provider signers
+
+A data provider can co-sign a round with its own key. Bits `0` to `63` of `signersBitmap` are node slots and bits `64` to `255` are provider slots (provider slot `p` is bit `64 + p`). A provider bit counts toward `signaturesRequired` like a node's, and an attestation may carry at most one, so a provider round is `signaturesRequired - 1` nodes plus the provider.
+
+- **Solana** verifies provider rounds. `verify` cannot tell which provider a source names, so any registered provider's bit counts. To require one provider, call `molpha_verifier::solana::verify_provenance` with its ID; see [Verify on Solana](/verifiers/solana#require-a-provider).
+- **EVM and Starknet** have no provider slots. An attestation with a provider bit returns `BAD_QUORUM` (7).
+
+No provider signer is registered on the current deployment.
 
 ## Consumer checklist
 
-Verification proves that enough selected nodes from the named registry version signed exactly this payload. Everything else is your policy:
+Verification proves that at least `signaturesRequired` registered signers of the named registry version signed exactly this payload. Everything else is your policy:
 
 1. **Check the result.** On EVM and Starknet, `verify` returns `(false, code)` instead of reverting. Ignore the `bool` and you accept unverified data.
 2. **Pin the source.** Compare `sourceId` with the source you expect.
 3. **Require a minimum quorum.** `signaturesRequired >= MIN`, never `==`. Whoever requests a round chooses its quorum.
-4. **Enforce freshness.** Pass a non-zero `maxAge`, or compare `timestamp / 1000` with your clock. `timestamp` is in milliseconds.
+4. **Enforce freshness.** Pass a non-zero `maxAge`, or compare `timestamp / 1000` with your clock. `timestamp` is in milliseconds; `maxAge` and chain clocks are in seconds.
 5. **Prevent replay** where it matters. No verifier records consumed attestations; a Solana `Feed` only accepts newer timestamps.
 6. **Decode and bound the value.** `value` is 32 opaque bytes until you decode it with the source's encoding.
-7. **Pick the feed you trust** on Solana. Each submitter writes its own `Feed` account; validate its address and choose the submitter.
-8. **Don't trust delivery.** A gateway response, an MCP summary or a relayer proves nothing until a verifier has checked the attestation.
+7. **Pin the provider** if your source depends on one. Use `verify_provenance` on Solana.
+8. **Pick the feed you trust** on Solana. Each submitter writes its own `Feed` account; validate its address and choose the submitter.
+9. **Don't trust delivery.** A gateway response, an MCP summary, the round archive or a relayer proves nothing until a verifier has checked the attestation.
 
 ## Addresses
 

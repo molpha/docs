@@ -1,5 +1,21 @@
 ---
 title: "Pool spot price"
 sidebarTitle: "Pool spot price"
-openapi: "data-openapi.json GET /v1/{chain}/pools/{pool}/price"
+openapi: "data-openapi.json GET /v1/data/dex/pool/price"
 ---
+
+Template `dex.pool.price@2` · DEX · spot price as a decimal · reads EVM, Solana
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/dex/pool/price` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/dex/pool/price/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/dex/pool/price/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/dex/pool/price/source?chain=ethereum&pool=0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/dex/pool/price?chain=ethereum&pool=0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640"
+```

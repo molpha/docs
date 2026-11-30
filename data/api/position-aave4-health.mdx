@@ -1,0 +1,21 @@
+---
+title: "Aave v4 health factor"
+sidebarTitle: "Aave v4 health factor"
+openapi: "data-openapi.json GET /v1/data/position/aave4/health"
+---
+
+Template `position.aave4.health@1` · Position · health factor · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/position/aave4/health` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/position/aave4/health/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/position/aave4/health/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/position/aave4/health/source?chain=ethereum&spoke=main&user=0x000000000000000000000000000000000000dead"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/position/aave4/health?chain=ethereum&spoke=main&user=0x000000000000000000000000000000000000dead"
+```

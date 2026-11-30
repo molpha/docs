@@ -1,547 +1,636 @@
 openapi: 3.1.0
 info:
   contact: {}
-  description: HTTP entry point to the Molpha oracle protocol.
+  description: HTTP entry point to the Molpha oracle protocol. The gateway
+    dispatches oracle rounds to nodes over libp2p, waits for threshold Schnorr
+    signatures delivered directly by the nodes, and returns signed payloads. The
+    x402 endpoints (`/v1/x402/*`) are always served and require a configured
+    trusted facilitator.
   title: Molpha Gateway API
   version: "1.0"
   x-mint:
     metadata:
-      description: Dispatch oracle rounds, collect threshold signatures, and return payloads for Solana, EVM, and Starknet verification.
+      description: Run oracle rounds, sign in, preview sources and read the node set of a Molpha gateway.
 paths:
   /health:
     get:
+      description: Liveness probe. Returns HTTP 200 when the gateway process is
+        healthy and HTTP 503 when a configured check fails.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
       summary: Health check
-      description: Liveness probe for the gateway process.
-      x-mint:
-        metadata:
-          sidebarTitle: Health
-        content: |
-          Returns `200` when the gateway process is healthy and `503` when a configured health check fails.
-
-          Use this endpoint for load-balancer and orchestrator probes — it does not touch Solana or node quorum state.
       tags:
         - health
-      responses:
-        "200":
-          description: Gateway is healthy
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthResponse"
-              example:
-                status: up
-        "503":
-          description: Gateway is unhealthy
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthResponse"
   /v1/info:
     get:
-      summary: Get gateway identity
-      description: Gateway authority, Gateway PDA, program ID, the RequestAuth window, the round timeout, the concurrency limit, the network and the sign-in session settings.
-      x-mint:
-        metadata:
-          sidebarTitle: Info
-        content: |
-          Returns the gateway's static identity. `gatewayAuthority` is the base58 pubkey whose Gateway PDA (`["molpha_gateway", gatewayAuthority]` under `programId`) every [`RequestAuth`](/gateways/overview) binds, so a client needs it before it can sign a subscription request. The SDK fetches it once per gateway endpoint when you do not pass `gatewayAuthority` explicitly.
-
-          The response is static configuration: it needs no authentication and makes no chain, node or database call. `requestAuthWindowSeconds` is how far, in seconds, a request's `authTimestamp` may differ from the gateway clock. `roundTimeoutSeconds` is the longest the gateway waits for a round, and `maxInflightRounds` is how many rounds it runs at once. `sessionAuth` reports whether the [sign-in session](/gateways/api/session-challenge) routes are served; when it is `false`, `publicOrigin` is empty and the session lifetimes are `0`.
-
-          There is no tick field: the 100 ms round tick is a protocol constant (`ROUND_TICK_MS`), which clients hardcode. `roundTimeoutSeconds` is the gateway's wait for the aggregate, not the tick.
-      tags:
-        - gateway
+      description: "Returns the gateway authority (base58), its Gateway PDA, the
+        program ID it settles against, the RequestAuth freshness window
+        (seconds), the cluster's CAIP-2 network id, and whether sign-in sessions
+        are enabled with their public origin and lifetimes. Static
+        configuration: no authentication, no chain or node calls. Clients read
+        gatewayAuthority to derive the Gateway PDA that RequestAuth binds."
       responses:
         "200":
-          description: Gateway identity
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/InfoResponse"
-              example:
-                status: ok
-                data:
-                  gatewayAuthority: 6y8h8UJ8sVYvF7bDkAEHmZnNa2PfXrQkHBTqz1w9yQ7E
-                  gatewayPda: 4Nd1mYQzS5mQd9a8o3Yw2fGzLZk1h9dJ7R2sZb6xT3Vk
-                  programId: MoLPhaXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxX
-                  requestAuthWindowSeconds: 60
-                  roundTimeoutSeconds: 30
-                  maxInflightRounds: 200
-                  network: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
-                  sessionAuth: false
-                  publicOrigin: ""
-                  sessionTtlSeconds: 0
-                  sessionMaxTtlSeconds: 0
-                  sessionChallengeTtlSeconds: 0
+      summary: Get gateway identity
+      tags:
+        - gateway
   /v1/nodes:
     get:
-      summary: Get on-chain nodes
-      description: The ordered on-chain node set and the registry's selection policy, from one snapshot.
-      x-mint:
-        metadata:
-          sidebarTitle: Nodes
-        content: |
-          Returns the ordered node set of the current on-chain registry version, with libp2p peer IDs, addresses and signing keys, and the selection policy (`registry`) of the same snapshot. The gateway reads this from the chain; it is not gateway configuration.
-
-          `signingKey` is a compressed secp256k1 public key in hex. It is the key a private API config is encrypted for. `registry` gives the registry version, the node count and the redundancy buffer, which size the eligible set of a round.
-
-          The gateway refreshes the snapshot in the background. When it has no snapshot, or the snapshot is stale, it returns `503`.
-
-          The SDK reads the node set from this endpoint in `prepareContext()`.
-
-          <Tip>
-          Pass the result back as `context` on subsequent `requestSignedData` calls to skip prelude fetches.
-          </Tip>
-      tags:
-        - nodes
+      description: Returns the ordered on-chain node set and selection policy from one
+        snapshot. Signing keys are compressed secp256k1 public keys. Returns 503
+        when the snapshot is unavailable or stale.
       responses:
         "200":
-          description: Node list and registry policy
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/NodesResponse"
         "503":
-          description: Node directory unavailable or stale
+          description: Service Unavailable
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: node directory unavailable
+      summary: Get on-chain nodes
+      tags:
+        - nodes
   /v1/providers:
     get:
-      summary: List integrated providers
-      description: The data providers the gateway integrates and the access flows it can serve for each.
-      x-mint:
-        metadata:
-          sidebarTitle: Providers
-        content: |
-          Returns the data providers this gateway integrates, each with the access flows the gateway can serve now (`api_key`, `x402`) and the number of ready-made feeds.
-
-          The response is static configuration: it needs no authentication and makes no provider call. The list is empty when no provider is enabled.
-
-          Use [`GET /v1/providers/{providerId}`](/gateways/api/providers-get) for a provider's hosts, terms and feeds.
-      tags:
-        - providers
+      description: "Returns the data providers the gateway integrates, with the access
+        flows it can serve for each now (`api_key`, `x402`). Static
+        configuration: no authentication and no provider calls. The list is
+        empty when no provider is enabled."
       responses:
         "200":
-          description: Provider list
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProvidersResponse"
-  "/v1/providers/{providerId}":
-    get:
-      summary: Get an integrated provider
-      description: One provider's access flows, each with its host, credential or x402 terms and ready-made feeds.
-      x-mint:
-        metadata:
-          sidebarTitle: Provider
-        content: |
-          Returns one provider: its documentation and terms links, the aggregation its feeds require, the provider routes the gateway acts on (`operations`), and its access flows. Each flow has its own host and a list of ready-made feeds.
-
-          Send a feed's `source` unchanged to an execute route. It carries no credential, and any change to it changes the `sourceId`.
-
-          ### Flows
-
-          | `kind` | Access to the provider | What the caller sends |
-          | --- | --- | --- |
-          | `api_key` | The gateway holds the key (`credential.mode` is `sponsored`); the caller supplies none | The feed's `source`, with no key and no headers |
-          | `x402` | The caller pays the provider directly, one authorization per eligible node | The feed's `source`, then `sourcePayments` after the `402` quote |
-
-          The provider's own prices are in its x402 `catalogUrl` and in its own `402` response.
-
-          Returns `404` for an unknown or disabled provider.
+      summary: List integrated providers
       tags:
         - providers
+  "/v1/providers/{providerId}":
+    get:
+      description: "Returns one provider's access flows, each with its host,
+        credential or x402 terms and ready-made feeds. A feed's `source` is to
+        be sent unchanged to an execute route: it carries no credential, and any
+        change moves the `sourceId`. The `api_key` flow is sponsored, so the
+        caller supplies no key. The `x402` flow is paid by the caller directly
+        to the provider, one authorization per eligible node; the provider's own
+        prices are in its x402 `catalogUrl`. Returns 404 for an unknown or
+        disabled provider."
       parameters:
-        - name: providerId
+        - description: Provider ID
+          example: tickerlayer
           in: path
+          name: providerId
           required: true
-          description: Provider ID, as listed by `GET /v1/providers`.
           schema:
             type: string
-            example: tickerlayer
       responses:
         "200":
-          description: Provider detail
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProviderResponse"
         "404":
-          description: Unknown or disabled provider
+          description: Not Found
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-              example:
-                error: provider not found
+      summary: Get an integrated provider
+      tags:
+        - providers
+  "/v1/providers/{providerId}/source":
+    get:
+      description: >-
+        The source the provider's own template gives one operation for one
+        symbol, with its
+
+        sourceId: what a caller sends to request that symbol. Feeds are built the same way, so
+
+        a feed's symbol asked for by name gets the feed's sourceId. Only operations with a
+
+        template answer; the others are 404. Static: no chain, node or provider calls.
+      parameters:
+        - description: Provider ID
+          example: tickerlayer
+          in: path
+          name: providerId
+          required: true
+          schema:
+            type: string
+        - description: Operation ID
+          example: crypto.trade_last
+          in: query
+          name: operation
+          required: true
+          schema:
+            type: string
+        - description: Symbol
+          example: BTCUSD
+          in: query
+          name: symbol
+          required: true
+          schema:
+            type: string
+        - description: Flow kind; the first served flow when empty
+          in: query
+          name: flow
+          schema:
+            type: string
+            enum:
+              - api_key
+              - x402
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderSourceResponse"
+        "400":
+          description: Missing operation or symbol, or a symbol the template does not accept
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Unknown provider or operation, no template for it, or no served
+            flow of that kind
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      summary: Build a provider source for a symbol
+      tags:
+        - providers
   /v1/round/execute:
     post:
-      summary: Execute a subscription round
-      description: Subscription-backed signing round for feed owners and delegates.
-      x-mint:
-        metadata:
-          sidebarTitle: Round execute
-        content: |
-          Runs a round paid by a subscription, for the subscription owner or one of its [delegates](/access-models/delegates), and returns the signed attestation. The response has the same shape as [`POST /v1/x402/execute`](/gateways/api/x402-execute).
+      description: >-
+        Triggers a live oracle round for a subscription owner or delegate and
+        returns a threshold-signed payload. Each call is stateless — there is no
+        result caching at the gateway.
 
-          Authenticate with a `RequestAuth` signature in the body or a sign-in session token in the `Authorization` header (sending both returns `400`). Both are described in the [Gateway API overview](/gateways/overview#authentication). The request example on this page uses `RequestAuth`. With a session token, send `Authorization: Bearer <token>` and leave `authSig` and `authTimestamp` out of the body.
 
-          - **No timestamp in the request, and `sourceId` is optional.** The gateway derives the [source ID](/concepts/feeds#source-id) from `source` (a `sourceId` you send is only checked against it: `400` on a mismatch) and stamps the round on the 100 ms grid ([round timing](/concepts/attestations#round-timing)).
-          - **Duplicates.** A second request from the same consumer for the same source and quorum inside one tick returns `409` with nothing reserved. Retry after one tick with a fresh `authTimestamp`.
-          - **No idempotency key.** A retry is a new round and uses another unit of quota.
-          - **Capacity.** At capacity the gateway answers `503` with `Retry-After` before reading the body; a per-consumer limit answers `429`. Neither spends quota.
+        The request carries the `source` document: what the nodes read (http requests and on-chain reads), how the reads become one value (a transform over exact decimals), and how that value becomes 32 bytes (the `output`). The gateway validates it, canonicalizes it (sorted keys, no whitespace, every number a string) and derives the source id as the keccak256 of the canonical bytes, echoed in `data.attestation.payload.sourceId`. The optional `sourceId` field is the id a client computed for the same document: if present it must equal the gateway's, or the request is `400` ("canonicalization mismatch"). A `200` response uses the same `AttestationResponse` envelope as `POST /v1/x402/execute`.
 
-          ### Validation rules
 
-          | Field | Rule |
-          | --- | --- |
-          | `authSig`, `authTimestamp` | Ed25519 signature by `consumerAuthority` over the RequestAuth digest; `authTimestamp` in unix seconds within `requestAuthWindowSeconds` of the gateway clock. Omit both with a session token. |
-          | `signaturesRequired` | At least the protocol `min_signers`; at most the current node count (`400`) and the subscription's `max_signers` (`403`) |
-          | `registryVersion` | Must equal the current on-chain registry version |
-          | `source` | A complete [source document](/concepts/feeds#source): every key present, every number a string, at most 8 KB canonical, 1 to 4 inputs. A violation is `400` and names the path and the rule |
-          | `source.inputs.*.read.url` | `http` or `https`, to a public host (the nodes refuse loopback and private addresses). The method is `GET` or `POST` |
-          | `source.inputs.*.chain` | A chain the gateway has enabled and the published list knows, with `finality` and `lagMs` (or `maxAgeMs` for Solana) inside that chain's bounds; see [Chain data sources](/concepts/chains) for the list and the bounds |
-          | `source.aggregation` | `null` for exact mode, or [tolerance mode](/concepts/feeds#exact-and-tolerance-mode): rule `median`, an `int256` output, `maxAgeMs` > 0, `signaturesRequired` ≥ 3 |
-          | `encKeyBundle` | Optional encrypted secrets: one envelope per registry node; each selected node receives only its own |
+        **Authentication** — either a per-request `RequestAuth` signature (below), or a sign-in session: `Authorization: Bearer <token>` from `POST /v1/session`, with no `authSig` or `authTimestamp` (sending both is `400`). With a session `consumerAuthority` and `subscriptionOwner` may be omitted; if sent they must match the session or the request is `400`. A session is resolved from the gateway's own store, before any chain read, and an unknown, expired or revoked token is `401` at no cost. It only identifies the caller: the subscription and delegate are read from chain for every round exactly as for `RequestAuth`. Sessions are available when `GET /v1/info` reports `sessionAuth: true`.
 
-          ### Paywalled sources and providers
 
-          For a source that is itself x402-paywalled, set `x402Source`. The gateway answers `402` with the eligible nodes in `extensions.upstream` and an empty `accepts` (the round itself is covered by the subscription). Resend with one caller-signed authorization per eligible node in `sourcePayments`; they pay the source, never Molpha.
+        **RequestAuth** — the consumer signs a `RequestAuth` artifact with its Ed25519 key. Message: `keccak256("MOLPHA_REQAUTH_V1" || program_id || gateway || source_id || u8(signatures_required) || u64_le(authTimestamp))`. Send the signature as `authSig` (base58 or `0x`-hex) with `authTimestamp` (unix **seconds** at signing), `consumerAuthority`, `subscriptionOwner`, and `signaturesRequired`. `consumerAuthority` is the subscription owner or a delegate of it. The gateway rejects a request whose `authTimestamp` is more than `request_auth.window_seconds` (default 60) from its clock in either direction, and checks the signature first, before any chain read, so a request that cannot authenticate costs nothing and learns nothing about subscriptions; the subscription and delegate are resolved afterwards and decide whether the signing key may spend it. Nothing is reserved, stamped or dispatched on a failure. `RequestAuth` only authorizes use of the subscription; it is not part of the round, the signed message or the ticket, and `authTimestamp` is unrelated to the round timestamp below. Sign a fresh `authTimestamp` for every attempt, including a retry after `409`. The x402 endpoints need no `RequestAuth`: payment is the authorization there.
 
-          On an integrated provider's `api_key` host ([`GET /v1/providers`](/gateways/api/providers-list)), Molpha supplies the credential: use a route the provider lists, method `GET`, no headers or body, a single `http` input, and the aggregation it requires. When the provider's call budget is spent the answer is `503` and no quota is used.
-      tags:
-        - round
+
+        **Round timestamp** — the request carries no round timestamp. The gateway assigns the round's `timestamp` (unix **milliseconds**) from its own clock on the protocol's fixed 100 ms round grid, `floor(now / 100) * 100`, without waiting for a tick boundary, and returns it in `data.attestation.payload.timestamp`. The tick is a protocol constant, not configuration, and nodes reject a timestamp that is off the grid. Committee selection reads only the timestamp's 1-second window, so the ten ticks of a second have one committee. One feed (source, quorum, registry version) runs at most 10 rounds per second: requests for it inside one tick are one round, which the nodes run once and whose result every caller receives, each spending its own unit of quota. One consumer gets at most one round per feed per tick: a second request by the same consumer for the same source and quorum in one tick receives `409` before anything is reserved or dispatched. Retry one full tick later, 100 ms plus a small jitter, with a fresh `authTimestamp`; do not compute tick boundaries from the client clock. There is no idempotency key: a retried request is a new round and uses another unit of quota.
+
+
+        **Validation** — `signaturesRequired` must be at least protocol `min_signers`. `registryVersion` must match the current on-chain version. `source` must be a valid source: every key present, every number a string, at most 4 inputs and 8 KB canonical, and a chain input only on a chain the gateway enables (`sources.enabled_chains`) and within that chain's bounds; a rejection names the path. `encKeyBundle` is optional for plaintext sources, whose `{{secret.NAME}}` placeholders may stand only in an http input's URL path or query, a header value or a body text; when present it must carry an envelope, keyed by node index, for every node in the registry (the committee is only known once the gateway assigns the timestamp); each selected node receives only its own.
+
+
+        **Tolerance mode** — set `source.aggregation` (`{"mode":"tolerance","rule":"median","maxDeviationBps":"50","maxAgeMs":"2000"}`) to let nodes converge on a median instead of requiring identical results; `null` is exact mode. It is part of the `sourceId`. Only rule `median` is supported, the source's `output.type` must be `int256`, `maxAgeMs` must be greater than 0, and `signaturesRequired` must be at least 3. The median is taken over each node's final output, after its whole pipeline. The signed value is the output encoding of the source (`data.attestation.payload.value`); `data.value` is its human-readable rendering. For a `keccak256` output `data.valuePreimage` carries the bytes that were hashed. Observations older than `maxAgeMs` before the assigned timestamp, or later than the node's fetch slack after it, are discarded. Nodes add up to about 5s of observation exchange before signing; the gateway waits `node.agg_wait_seconds` (default 30).
+
+
+        **Integrated providers** — `GET /v1/providers` lists them. A request whose http input is on the sponsored (API-key) host of an integrated provider is served with the gateway's own credential, so the caller sends no key: the route must be one the provider lists, that input must be the source's only http input, a `GET` with no headers and no body, the source must use tolerance aggregation, and an `encKeyBundle` opts out (the caller then brings its own credential). Anything else on that host is rejected with `400`, before authentication cost or any reservation. The credential is not part of the `sourceId`. When the gateway's call budget for the provider is spent the answer is `503` with `Retry-After`, and no subscription round is used.
+
+
+        **Provider signers** — a source may name its data provider in a top-level `provenance` block. Set `requireProvider` to get a round that the provider's own signer also signs: the provider's bit in the attestation's signers proves the provider signed that exact attestation (it does not prove the value is correct). The provider counts toward `signaturesRequired` like a node, so the round is `signaturesRequired - 1` nodes plus the provider, `signaturesRequired` must be at least 2, and the committee is drawn for `signaturesRequired - 1` nodes. An attestation carries at most one provider bit. There is no committee-only fallback: while the provider's signer is down the answer is `503` and nothing is dispatched or charged. A signer that refuses to sign the round (for example because its own backend was unavailable) or does not answer is `503` as well, at once and naming the reason; that round is lost. `requireProvider` on a source without provenance, or for a provider that is not an active signer in the registry version, is `400`. A provider round and a committee round for one feed cannot run in the same tick: the one that arrives second is `409` and is retried after the next tick.
+
+
+        **Paywalled sources** — set `x402Source` to receive a `402` quote for the eligible node set, then resend with one caller-signed authorization per eligible node in `sourcePayments`. A payment names no host, so a paid source must have exactly one http input (chain inputs beside it are fine). A source on the x402 host of an integrated provider (`GET /v1/providers`) is known to be paywalled, so it is quoted at once without `x402Source`: nothing is dispatched and no quota is reserved, and the quote names the `provider`. Read the source's own price and payee from its 402; the caller pays the provider directly, never Molpha. A provider's feeds require tolerance aggregation here too, so a round that cannot converge never costs the caller a payment.
+      parameters:
+        - description: Bearer session token from POST /v1/session, in place of authSig and
+            authTimestamp
+          in: header
+          name: Authorization
+          schema:
+            type: string
       requestBody:
-        required: true
-        description: Round execution request
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/ExecuteRequest"
-            example:
-              subscriptionOwner: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-              consumerAuthority: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-              signaturesRequired: 3
-              registryVersion: 42
-              authTimestamp: 1700100000
-              authSig: 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9ibyvq8CJ7qJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJq
-              source:
-                v: "1"
-                inputs:
-                  px:
-                    kind: http
-                    read:
-                      method: GET
-                      url: https://api.example.com/v1/price
-                      headers: {}
-                      body: null
-                    decode:
-                      format: json
-                      fields:
-                        price:
-                          path: $.data.price
-                transform:
-                  op: rescale
-                  args:
-                    - ref: px.price
-                  scale: "6"
-                  round: halfEven
-                assert: []
-                output:
-                  type: int256
-                  decimals: "6"
-                aggregation: null
+        description: Execute request
+        required: true
       responses:
         "200":
-          description: Signed payload ready for submission or verification
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AttestationResponse"
         "400":
-          description: Validation failure, stale `registryVersion`, or both a session token and `authSig` / `authTimestamp` sent
+          description: Validation failure or stale registry_version
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Missing or invalid RequestAuth signature, `authTimestamp` outside the freshness window, or an unknown, expired or revoked session token
+          description: Missing or invalid RequestAuth signature, authTimestamp outside the
+            freshness window, or an unknown, expired or revoked session token
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "402":
-          description: The API source is paywalled. `accepts` is empty (the round is covered by the subscription) and `extensions.upstream` carries the quote. Nothing is reserved.
+          description: Paywalled source; extensions.upstream carries the quote
           headers:
             PAYMENT-REQUIRED:
-              description: Base64 x402 v2 envelope; `extensions.upstream` carries the paid-source quote
+              description: Base64 x402 v2 envelope; extensions.upstream carries the
+                paid-source quote
               schema:
                 type: string
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PaymentRequiredResponse"
+                $ref: "#/components/schemas/payment.Required"
         "403":
-          description: Subscription inactive, delegate not authorized, requested quorum above the subscription's `max_signers`, or the round quota for the current term exhausted
+          description: Subscription inactive, delegate not authorized, or the
+            subscription's round quota for the current term is exhausted
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: Duplicate round identity (this consumer already has a round for this source and quorum in the same 100 ms tick). Nothing was reserved or dispatched. Retry after one tick. No `Retry-After` header.
+          description: "Duplicate round identity: this consumer already has a round for
+            this source and quorum in the same 100 ms tick. Nothing was
+            reserved, spent or dispatched; retry after the tick (100 ms). No
+            Retry-After header"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: This consumer exceeded the gateway's per-consumer request rate. Retry after the `Retry-After` header.
+          description: This consumer exceeded its request rate (limits.consumer_rps);
+            retry after the Retry-After header
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
-          description: Internal server error
+          description: Internal Server Error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: Gateway at its concurrency limit (with `Retry-After`; nothing reserved or spent), too few nodes accepting the round, node round timeout or upstream failure, a transient chain-read or storage failure (with `Retry-After`), or the gateway's sponsored provider access at its call limit
+          description: Node round timeout or upstream failure, too few nodes accepting the
+            round because the rest are busy (the body names each node's reason),
+            the gateway at its concurrency limit, a transient capacity or
+            chain-read failure, or the gateway's sponsored provider access at
+            its call limit. All but the first carry a Retry-After header
+            (seconds) when waiting can help; retry after it with a fresh
+            authTimestamp
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v1/session/challenge:
-    get:
-      summary: Get a sign-in challenge
-      description: The terms of a Sign-In-With-X sign-in for an address and the exact text its wallet must sign.
-      x-mint:
-        metadata:
-          sidebarTitle: Session challenge
-        content: |
-          Returns the terms of a Sign-In-With-X (SIWX) sign-in for `address` and the exact text its wallet must sign. Sign `data.message` as a UTF-8 message (not a transaction) with `address`, then exchange it at [`POST /v1/session`](/gateways/api/session-create).
-
-          <Note>
-          The session routes are served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`. On a gateway without sessions they return `404`, and `RequestAuth` is the only authentication for [`POST /v1/round/execute`](/gateways/api/round-execute).
-          </Note>
-
-          `owner` is the subscription owner the session is for. Leave it out when `address` is the owner. A delegate must name its owner.
-
-          The message follows the x402 `sign-in-with-x` extension in its Solana (SIWS) form. Its domain and URI are the gateway's configured public origin (`publicOrigin` in `GET /v1/info`), its statement names the Gateway PDA, and its resources name the program, the gateway and the subscription owner. It expires `sessionChallengeTtlSeconds` after it was issued.
-
-          This call is unauthenticated: it reads no chain state and stores nothing. Whether `address` has access is decided at sign-in.
+      summary: Execute a subscription round
+      tags:
+        - round
+  /v1/session:
+    delete:
+      description: Ends the session the bearer token belongs to. Always answers `204`,
+        whether or not the token named a live session, so the response says
+        nothing about which tokens exist.
+      responses:
+        "204":
+          description: No Content
+        "503":
+          description: Transient storage failure; retry after the Retry-After header
+          content:
+            "*/*":
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - BearerAuth: []
+      summary: Sign out
       tags:
         - session
-      parameters:
-        - name: address
-          in: query
-          required: true
-          description: Base58 public key that will sign in
-          schema:
-            type: string
-            example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        - name: owner
-          in: query
-          required: false
-          description: Base58 subscription owner; defaults to `address`
-          schema:
-            type: string
+    get:
+      description: >-
+        Says who the bearer token signed in as, the subscription it acts under
+        as the chain has it now, and how many rounds the current term has used.
+        The token is resolved exactly as on `POST /v1/round/execute`: an
+        unknown, expired or revoked token is `401` and costs no chain read.
+
+
+        `subscription` is read from chain for this request, once (the same read a round makes, through the same short cache). `subscription.active` says the signed-in key may run rounds under it now: the term has not ended and, for a delegate, its delegate account exists. An inactive, absent or lapsed subscription is still `200`, with `active: false` and `usage: null`; its fields are zero when the subscription or delegate account does not exist.
+
+
+        `usage` is the gateway's own count for the current term, the 30-day step counted back from `validUntil` that ends at `usage.termEndsAt`; the counters reset when the next term begins. `used` is every key's rounds under the subscription, `usedByYou` the signed-in key's own. The plan allows `subscription.maxRounds` per term owner-wide, and a delegate at most `delegate.maxRounds` of its own (`delegate` is `null` for an owner). The count includes rounds reserved and not yet served.
       responses:
         "200":
-          description: Sign-in challenge
+          description: OK
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SessionChallengeResponse"
-        "400":
-          description: "`address` or `owner` is not a base58 public key"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: Sessions are not enabled on this gateway
-        "500":
-          description: Internal server error
+                $ref: "#/components/schemas/SessionStatusResponse"
+        "401":
+          description: Missing bearer token, or the token is unknown, expired or revoked;
+            sign in again
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v1/session:
-    post:
-      summary: Sign in
-      description: Exchanges a signed sign-in message for a session token.
-      x-mint:
-        metadata:
-          sidebarTitle: Session sign-in
-        content: |
-          Exchanges a signed sign-in message for a session token. Send the x402 `sign-in-with-x` payload, base64-encoded, in the `SIGN-IN-WITH-X` header: the challenge's `info` fields plus `address`, `chainId`, `type` (`ed25519`), `signatureScheme` (`siws`) and the base58 `signature` over the message's UTF-8 bytes.
-
-          <Note>
-          Served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`; otherwise this route returns `404`.
-          </Note>
-
-          The gateway checks the message against its own terms (domain, URI, statement, chain, resources, dates), verifies the signature, and only then reads the chain: `address` must be the subscription `owner` with an active subscription, or hold a delegate account under that owner. A message opens at most one session.
-
-          The body is optional. `ttlSeconds` asks for a shorter lifetime than the default (`sessionTtlSeconds`); it may be at most `sessionMaxTtlSeconds`.
-
-          The token is opaque and returned once. Send it as `Authorization: Bearer <token>` on [`POST /v1/round/execute`](/gateways/api/round-execute), with no `authSig` or `authTimestamp`. It expires at `data.expiresAt`, and never later than the subscription's `valid_until`; sign in again for a new one. A session only identifies the caller: subscription and delegate access is checked against chain state (cached for a few seconds) for every round, so removing a delegate or letting the subscription lapse ends what its sessions can do.
+        "503":
+          description: Transient chain-read or storage failure; retry after the
+            Retry-After header
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      security:
+        - BearerAuth: []
+      summary: Session status
       tags:
         - session
+    post:
+      description: >-
+        Exchanges a signed sign-in message for a session token. Send the x402
+        `sign-in-with-x` payload — the challenge's `info` fields plus `address`,
+        `chainId`, `type` (`ed25519`), `signatureScheme` (`siws`) and the base58
+        `signature` over the message's UTF-8 bytes — base64-encoded in the
+        `SIGN-IN-WITH-X` header.
+
+
+        The gateway checks the message against its own terms (domain, URI, statement, chain, resources, dates), verifies the signature, and only then reads the chain: `address` must be the subscription `owner` with an active subscription, or hold a delegate account under that owner. A message opens at most one session.
+
+
+        The token is opaque and returned once. Send it as `Authorization: Bearer <token>` on `POST /v1/round/execute`, with no `authSig` or `authTimestamp`. It expires at `data.expiresAt`, and never later than the subscription term; sign in again for a new one. A session only identifies the caller: subscription and delegate access is re-read from chain for every round, so removing a delegate or letting the subscription lapse ends what its sessions can do.
       parameters:
-        - name: SIGN-IN-WITH-X
+        - description: Base64 JSON sign-in payload
           in: header
+          name: SIGN-IN-WITH-X
           required: true
-          description: Base64 JSON sign-in payload
           schema:
             type: string
       requestBody:
-        required: false
-        description: Optional shorter lifetime
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/SessionSignInRequest"
+        description: Optional shorter lifetime
       responses:
         "201":
-          description: Session opened
+          description: Created
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/SessionResponse"
         "400":
-          description: Missing or malformed `SIGN-IN-WITH-X` header, or `ttlSeconds` out of range
+          description: Missing or malformed SIGN-IN-WITH-X header, or ttlSeconds out of
+            range
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: The message is not this gateway's, has expired, was already used, or its signature does not verify
+          description: The message is not this gateway's, has expired, was already used,
+            or its signature does not verify
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: The signer has no active subscription or delegate account under the named owner
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "404":
-          description: Sessions are not enabled on this gateway
-        "500":
-          description: Internal server error
+          description: The signer has no active subscription or delegate account under the
+            named owner
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: Transient chain-read or storage failure, or too many sign-ins in progress. Retry after the `Retry-After` header with the same message.
+          description: Transient chain-read or storage failure; retry after the
+            Retry-After header with the same message
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-    delete:
-      summary: Sign out
-      description: Ends the session the bearer token belongs to.
-      x-mint:
-        metadata:
-          sidebarTitle: Session sign-out
-        content: |
-          Ends the session the bearer token belongs to. It always answers `204`, whether or not the token named a live session, so the response says nothing about which tokens exist.
-
-          <Note>
-          Served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`; otherwise this route returns `404`.
-          </Note>
+      summary: Sign in
       tags:
         - session
-      security:
-        - BearerAuth: []
+  /v1/session/challenge:
+    get:
+      description: >-
+        Returns the terms of a Sign-In-With-X (SIWX) sign-in for `address` and
+        the exact text its wallet must sign. Sign `data.message` as a UTF-8
+        message (not a transaction) with `address`, then exchange it at `POST
+        /v1/session`.
+
+
+        `owner` is the subscription owner the session is for; leave it out when `address` is the owner. A delegate must name its owner: delegate accounts are keyed by both, and the gateway keeps no reverse index.
+
+
+        The message follows the x402 `sign-in-with-x` extension in its Solana (SIWS) form. Its domain and URI are this gateway's configured public origin, or, with `origin`, one of the web app origins `GET /v1/info` lists in `sessionAppOrigins` (a wallet in a browser signs for the page's own origin); its statement names the Gateway PDA, and its resources name the program, the gateway and the subscription owner. It expires `sessionChallengeTtlSeconds` (see `GET /v1/info`) after it was issued.
+
+
+        This call is unauthenticated and costs nothing: it reads no chain state and stores nothing. Whether `address` has access is decided at sign-in.
+      parameters:
+        - description: Base58 public key that will sign in
+          in: query
+          name: address
+          required: true
+          schema:
+            type: string
+        - description: Base58 subscription owner; defaults to address
+          in: query
+          name: owner
+          schema:
+            type: string
+        - description: A web app origin from sessionAppOrigins, e.g.
+            https://app.molpha.io; defaults to the gateway's own
+          in: query
+          name: origin
+          schema:
+            type: string
       responses:
-        "204":
-          description: Signed out
-        "404":
-          description: Sessions are not enabled on this gateway
-        "503":
-          description: Transient storage failure; retry after the `Retry-After` header
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionChallengeResponse"
+        "400":
+          description: address or owner is not a base58 public key, or origin is not one
+            this gateway accepts
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+      summary: Get a sign-in challenge
+      tags:
+        - session
+  /v1/source/preview:
+    post:
+      description: >-
+        Fetches and evaluates a source the way a node would, without signing
+        anything, and returns each input's response, the decoded fields and the
+        32 bytes nodes would sign. The source is run twice, one second apart,
+        and `stable` says whether both gave the same value: a field that moves
+        between fetches can keep nodes from agreeing. A failure at a stage
+        (fetch, decode, transform, assertion, encoding) is a 200 with `error`,
+        so the response it failed on can be shown.
+
+
+        A source whose inputs are all chain reads (evm, starknet, svm) is run on a node instead, as a dry-run, twice a second apart: each input reports the block or slot it read and its decoded fields (no body), `secondInputs` where the second run read, and a `keccak256` output its `preimage`. A chain the gateway does not serve is 422, a source that mixes http and chain inputs is 422, and 503 with `Retry-After` when no node can run it now. A private source with `{{secret.NAME}}` placeholders is 422, and a provider host paid per fetch (x402) is 422. A source on a sponsored provider route is fetched with the gateway's key, which never appears in the response. Requests that reach a non-public address are refused by the fetcher. Rate-limited per client address (429 with `Retry-After`); the gateway answers 503 with `Retry-After` when previews are at capacity. Nothing is signed, charged or recorded.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewRequest"
+        description: Source to preview
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewResponse"
+        "400":
+          description: Malformed body or source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A source the preview does not run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many previews from this address, or the sponsored call budget
+            is spent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Previews at capacity, or no node can run a chain source now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      summary: Preview a source
+      tags:
+        - source
+  /v1/source/simulate:
+    post:
+      description: >-
+        Evaluates a source over inputs the caller supplies, with the nodes' own
+        evaluator: the policy, transform, assertions and output encoding,
+        exactly what a node does after its inputs were read. Each input is given
+        as an http `body` (decoded with the source's decode block, as a node
+        decodes what it fetched), as decoded `fields` (a chain input also gives
+        its `block`), or as an `error` (`fetch` or `decode`). Nothing is
+        fetched, signed, charged or recorded, so a source's logic, a policy's
+        fallback included, can be checked against any data. A refusal at a stage
+        is a 200 with `error`; `policy` says what the policy concluded.
+
+
+        Every input of the source must be given; an unknown input, a malformed field or a body over 1 MiB is 400. A private source with `{{secret.NAME}}` placeholders is 422. Rate-limited per client address together with previews (429 with `Retry-After`).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulateRequest"
+        description: Source and its inputs
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimulateResponse"
+        "400":
+          description: Malformed body, source or input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Body over 4 MiB
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A source the gateway does not simulate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many requests from this address
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Previews at capacity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+      summary: Simulate a source
+      tags:
+        - source
   /v1/x402/execute:
     post:
-      summary: Execute an x402 pay-per-request round
-      description: x402 v2 exact Solana payment to the protocol treasury; no subscription required.
-      x-mint:
-        metadata:
-          sidebarTitle: x402 execute
-        content: |
-          Runs a round paid by one x402 v2 `exact` USDC payment on Solana, for a caller without a subscription. The payment goes to the protocol treasury, never to the gateway. The full flow, price formula and memo are in [x402 pay-per-request](/access-models/x402).
+      description: >-
+        x402 v2 exact Solana payment via PAYMENT-SIGNATURE. Payment is verified
+        before node dispatch and confirmed before returning data. Payment goes
+        to the protocol treasury; the gateway holds no funds. For a paywalled
+        API source, `sourcePayments` relays one caller-signed authorization per
+        eligible node and the 402 envelope quotes the eligible set in
+        `extensions.upstream`.
 
-          1. Send the request without `PAYMENT-SIGNATURE`. The gateway answers `402` with a base64 `PAYMENT-REQUIRED` header and the same x402 v2 object in the body.
-          2. Sign a payment matching the `accepts` entry, including its `extra.feePayer` and exact `extra.memo`.
-          3. Retry the same body with `PAYMENT-SIGNATURE: <base64 payment payload>`.
-          4. The gateway verifies the payment, stamps and dispatches the round, settles the payment and returns `200` with the attestation and a base64 `PAYMENT-RESPONSE` receipt.
 
-          - **Payment is the authorization.** No `RequestAuth`; the payer comes from the verified payment, not the body.
-          - **One payment, one round.** A used payment is refused for another round (`409`).
-          - **Duplicates.** A second request from the same payer for the same source and quorum inside one 100 ms tick returns `409` with nothing reserved; the unused payment stays valid. Retry after one tick.
-          - **Failures.** If the round reaches the nodes and fails, the payment is not settled but cannot be reused: sign a new one. An ambiguous settlement returns `503`; do not pay again automatically.
-          - **Capacity.** At capacity the gateway answers `503` with `Retry-After` before reading the body, so the payment is neither verified nor reserved.
+        **Round timestamp** — the request carries no timestamp. Once the payment is verified the gateway assigns the round's `timestamp` (unix **milliseconds**) from its own clock on the protocol's fixed 100 ms round grid, `floor(now / 100) * 100`. One feed (source, quorum, registry version) runs at most 10 rounds per second: requests for it inside one tick are one round, which the nodes run once and whose result every caller receives, each paying for its own request. One payer gets at most one round per feed per tick: a second request by the same payer for the same source and quorum in one tick receives `409` before anything is reserved or dispatched, and its payment authorization stays usable; retry one full tick later (100 ms plus a small jitter). The payment memo commits to the deployment, gateway, source, quorum and registry version, not to a round; each verified payment authorizes exactly one round.
 
-          `source.aggregation` (tolerance mode), paywalled sources (`x402Source`, `sourcePayments`) and integrated providers work as on [`POST /v1/round/execute`](/gateways/api/round-execute). When a provider's call budget is spent the answer is `503`, the payment is not settled, and the same authorization can be reused.
-      tags:
-        - x402
+
+        **Integrated providers** — a request on the sponsored (API-key) host of an integrated provider (`GET /v1/providers`) is served with the gateway's own credential, under the same rules as `POST /v1/round/execute`.
+
+
+        The request carries the `source` document and tolerance mode is selected with `source.aggregation`, exactly as for `POST /v1/round/execute`: the source ID, and so the payment memo, commit to the whole canonical source, and `signatures_required` must be at least 3 for tolerance. `data.attestation.payload.value` is the source's declared output encoding; `data.valuePreimage` carries the preimage of a `keccak256` output.
       parameters:
-        - name: PAYMENT-SIGNATURE
+        - description: Base64 x402 v2 payment payload
           in: header
-          required: false
-          description: Base64 x402 v2 payment payload. Omit on the first request to receive the `402` requirements.
+          name: PAYMENT-SIGNATURE
           schema:
             type: string
       requestBody:
-        required: true
-        description: x402 execute request
         content:
           application/json:
             schema:
               $ref: "#/components/schemas/X402ExecuteRequest"
-            example:
-              signatures_required: 3
-              registry_version: 42
-              source:
-                v: "1"
-                inputs:
-                  px:
-                    kind: http
-                    read:
-                      method: GET
-                      url: https://api.example.com/v1/price
-                      headers: {}
-                      body: null
-                    decode:
-                      format: json
-                      fields:
-                        price:
-                          path: $.data.price
-                transform:
-                  op: rescale
-                  args:
-                    - ref: px.price
-                  scale: "6"
-                  round: halfEven
-                assert: []
-                output:
-                  type: int256
-                  decimals: "6"
-                aggregation: null
+        description: x402 execute request
+        required: true
       responses:
         "200":
-          description: Signed aggregate; the payment is confirmed
+          description: OK
           headers:
             PAYMENT-RESPONSE:
               description: Base64 x402 v2 settlement receipt
@@ -552,13 +641,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/AttestationResponse"
         "400":
-          description: Validation failure or stale `registry_version`
+          description: Validation failure or stale registry_version
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "402":
-          description: Payment missing or rejected, or the API source is paywalled (`extensions.upstream` carries the quote)
+          description: extensions.upstream carries the paid-source quote
           headers:
             PAYMENT-REQUIRED:
               description: Base64 x402 v2 payment requirements
@@ -567,77 +656,67 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PaymentRequiredResponse"
+                $ref: "#/components/schemas/payment.Required"
         "409":
-          description: Duplicate round identity (this payer already has a round for this source and quorum in the same 100 ms tick; nothing was reserved and an unused authorization stays usable; retry after one tick) or the payment authorization was already used for a round. No `Retry-After` header.
+          description: The payment authorization was already used for a round, or this
+            payer already has a round for this source and quorum in the same 100
+            ms tick (nothing was reserved or dispatched and the authorization
+            stays usable; retry after the tick, 100 ms). No Retry-After header
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
-          description: Internal server error
+          description: Internal Server Error
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: x402 or facilitator unavailable, uncertain payment outcome, gateway at its concurrency limit (with `Retry-After`; payment not reserved), too few nodes accepting the round, node round timeout or upstream failure (the authorization is spent unsettled; retry with a new payment), or the gateway's sponsored provider access at its call limit (the payment is not settled and can be reused)
+          description: x402 unavailable, node round timeout, upstream failure, too few
+            nodes accepting the round because the rest are busy (Retry-After;
+            the body names each node's reason; the round was dispatched, so the
+            authorization is spent unsettled and the retry needs a fresh
+            payment), or the facilitator did not confirm settlement (the body
+            names its reason code, e.g. `payment settlement not confirmed
+            (settlement_pending)`; the same code is in the gateway log under the
+            response's X-Request-Id, and the payment may still land, so
+            reconcile before paying again), or the gateway's sponsored provider
+            access at its call limit (Retry-After when waiting can help; the
+            payment is not settled and may be reused)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v1/x402/status:
-    get:
-      summary: x402 payment destination and quote
-      description: The protocol treasury every x402 payment pays, the next round price, and the gateway's pending tickets.
-      x-mint:
-        metadata:
-          sidebarTitle: x402 status
-        content: |
-          Advisory read of where x402 payments go and what the next round costs. The gateway holds no funds: `payTo` is the protocol treasury (the `ProtocolConfig` PDA) and `treasuryAta` is its USDC associated token account.
-
-          ### Query parameters
-
-          | Parameter | Default | Purpose |
-          | --- | --- | --- |
-          | `signatures_required` | Protocol `min_signers` | Quorum used for the `quotedNextPrice` calculation |
-
-          ### Response notes
-
-          - `quotedNextPrice` is a decimal string of USDC atomic units: `x402_round_base + (signatures_required + registry.redundancy_buffer) * reward_per_signature`.
-          - `pendingTickets` counts this gateway's served rounds (subscription and x402) with no final ticket outcome yet: not yet drawn, or sampled and not yet on chain. Drain it before deactivating the gateway.
-          - The quote is advisory. The binding terms are in the `402` response of `POST /v1/x402/execute`.
+      summary: Execute an x402 pay-per-request round
       tags:
         - x402
+  /v1/x402/status:
+    get:
+      description: The protocol treasury every x402 payment must pay (the
+        ProtocolConfig PDA and its USDC ATA), the next round price, and the
+        gateway's tickets still awaiting submission. The gateway holds no funds.
       parameters:
-        - name: signatures_required
+        - description: Quorum used for the price quote (default protocol min_signers)
           in: query
-          description: Quorum used for the price quote (default protocol `min_signers`)
+          name: signatures_required
           schema:
             type: integer
-            example: 3
       responses:
         "200":
-          description: x402 payment destination and quote
+          description: OK
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/X402StatusResponse"
-              example:
-                gateway: GwPDA1111111111111111111111111111111111111
-                authority: GwAuthority11111111111111111111111111111111
-                payTo: ProtocolConfigPDA111111111111111111111111111
-                treasuryAta: TreasuryAta111111111111111111111111111111
-                quotedNextPrice: "1030"
-                pendingTickets: 1
         "400":
-          description: Invalid or out-of-range `signatures_required`
+          description: Bad Request
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "500":
-          description: Internal server error
+          description: Internal Server Error
           content:
             application/json:
               schema:
@@ -648,851 +727,1316 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-tags:
-  - name: health
-    x-group: Health
-    description: Liveness probes
-  - name: gateway
-    x-group: Gateway
-    description: Gateway identity and the RequestAuth window
-  - name: nodes
-    x-group: Nodes
-    description: Oracle node discovery
-  - name: providers
-    x-group: Providers
-    description: Integrated data providers
-  - name: round
-    x-group: Subscription rounds
-    description: Subscription and delegate execute path
-  - name: session
-    x-group: Sessions
-    description: Sign-In-With-X sessions (served when `GET /v1/info` reports `sessionAuth` true)
-  - name: x402
-    x-group: x402 pay-per-request
-    description: Pay-per-request path paid in USDC to the protocol treasury (requires a configured facilitator)
+      summary: x402 payment destination and quote
+      tags:
+        - x402
 servers:
   - url: https://gateway.molpha.io
-    description: Devnet (SDK default)
+    description: Devnet
 components:
   securitySchemes:
     BearerAuth:
       type: http
       scheme: bearer
-      description: Session token from `POST /v1/session`, sent as `Authorization` `Bearer <token>`. Required for `DELETE /v1/session`. On `POST /v1/round/execute` it is optional and replaces RequestAuth (`authSig` and `authTimestamp` in the body).
+      description: >-
+        Session token from `POST /v1/session`, sent as `Authorization: Bearer
+        <token>`. Required for `GET /v1/session` and `DELETE /v1/session`. On `POST
+        /v1/round/execute` it is optional and replaces RequestAuth (`authSig` and
+        `authTimestamp` in the body); sending both is `400`.
   schemas:
-    SourceRequest:
-      type: object
-      description: |-
-        A source document: what to read, how to turn it into a value, and how that value becomes the 32 signed bytes. Its source ID is the keccak256 of its canonical bytes (sorted keys, no whitespace, every number a string). Every key must be present; the TypeScript SDK fills the defaults. See [Sources and feeds](/concepts/feeds#source).
-      required:
-        - v
-        - inputs
-        - transform
-        - assert
-        - output
-        - aggregation
+    Attestation:
       properties:
-        v:
-          type: string
-          enum:
-            - "1"
-          description: The source format version.
-        inputs:
-          type: object
-          description: 1 to 4 named inputs. `kind` is `http`, `evm`, `starknet` or `svm`; each has a `read` and a `decode` (the fields it yields).
-          additionalProperties:
-            type: object
-        transform:
-          type: object
-          description: A JSON expression (`op` with `args`, `ref`, `const`, `str`, `bytes`, `bool`) over the inputs' fields. It computes in exact decimals.
-        assert:
-          type: array
-          description: Up to 8 boolean expressions; a false one means no node signs.
-          items:
-            type: object
-        output:
-          type: object
-          description: How the result is encoded into the signed word.
-          required:
-            - type
-            - decimals
-          properties:
-            type:
-              type: string
-              enum:
-                - int256
-                - uint256
-                - bool
-                - bytes32
-                - string32
-                - keccak256
-            decimals:
-              type: string
-              nullable: true
-              description: The scale of an `int256` or `uint256` output, as a decimal string; `null` for the other types.
-              example: "8"
-        aggregation:
-          type: object
-          nullable: true
-          description: "`null` for exact mode, or the median tolerance policy. Nodes fetch independently, exclude observations more than `maxDeviationBps` from the lower median, and sign the lower median of the surviving values. Requires an `int256` output and a quorum of at least 3."
-          properties:
-            mode:
-              type: string
-              enum:
-                - tolerance
-            rule:
-              type: string
-              enum:
-                - median
-            maxDeviationBps:
-              type: string
-              description: Largest allowed deviation from the lower median, in basis points, as a decimal string.
-              example: "50"
-            maxAgeMs:
-              type: string
-              description: Largest allowed age of an observation, in milliseconds, as a decimal string greater than 0.
-              example: "2000"
-    AttestationResponse:
+        payload:
+          $ref: "#/components/schemas/AttestationPayload"
+        signature:
+          $ref: "#/components/schemas/SchnorrSignature"
       type: object
-      description: Successful round response, shared by `POST /v1/round/execute` and `POST /v1/x402/execute`. The attestation payload and Schnorr signature are what verifiers consume.
-      properties:
-        status:
-          type: string
-          example: completed
-        data:
-          $ref: "#/components/schemas/AttestationData"
     AttestationData:
-      type: object
       properties:
         attestation:
-          type: object
-          properties:
-            payload:
-              type: object
-              properties:
-                value:
-                  type: string
-                  description: Fixed 32-byte packed value (hex). Unsigned in exact mode, signed int256 in tolerance mode.
-                sourceId:
-                  type: string
-                  description: 32-byte source ID (hex), the canonical API-config hash.
-                registryVersion:
-                  type: integer
-                  example: 42
-                signaturesRequired:
-                  type: integer
-                  example: 3
-                timestamp:
-                  type: integer
-                  description: Gateway-assigned round time in unix milliseconds.
-                  example: 1700100000000
-            signature:
-              type: object
-              properties:
-                signature:
-                  type: string
-                  description: 32-byte aggregate Schnorr scalar (hex).
-                commitment:
-                  type: string
-                  description: 20-byte commitment address (hex).
-                signersBitmap:
-                  type: string
-                  description: 32-byte big-endian bitmap of participating signers (hex).
-        value:
-          type: string
-          description: "`payload.value` rendered by the source's output type: a scaled integer with trailing zeros trimmed, a bool, text, or hex. Not signed."
-          example: "42150125000000"
+          $ref: "#/components/schemas/Attestation"
         fresh:
-          type: boolean
           example: true
+          type: boolean
+        outcome:
+          description: >-
+            Outcome is present for a source with a policy (node-client
+            docs/policy.md): conclusive, the
+
+            value is the source's result; or fallback, the policy concluded INCONCLUSIVE (reason) and the
+
+            value is its declared fallback. Both are signed under the source's ID. The label is the nodes'
+
+            word: what a consumer can rely on is the signed value compared with the declared fallback.
+          example: fallback
+          type: string
+        reason:
+          example: "0x01"
+          type: string
+        roundId:
+          description: >-
+            RoundID is the round's ID: requests for one feed in one 100 ms tick
+            share it. The read service
+
+            serves the round's archive record, and for a source with a policy each node's receipt, under it
+
+            (GET /v1/rounds/{roundId}).
+          example: 5f1c...
+          type: string
+        value:
+          description: Value is the decimal rendering of payload.value (trailing zeros
+            trimmed), not signed.
+          example: "42150125000000"
+          type: string
         valuePreimage:
-          type: string
-          description: Present only for a source with a `keccak256` output. The `0x`-prefixed bytes (at most 1024) whose keccak256 is `payload.value`. The gateway keeps no copy, so this response is the only one; the SDK passes it as `raw_value` when submitting to Solana.
+          description: >-
+            ValuePreimage is the 0x-prefixed hex of the bytes the source's
+            keccak256 output hashed to
+
+            payload.value. It is present only for such a source, and the response is its only copy: the
+
+            signed value is the hash. Hash it to check, and pass it as the raw value when submitting the
+
+            attestation to Solana.
           example: "0x68656c6c6f"
-    EncKeyBundleRequest:
+          type: string
       type: object
-      description: End-to-end encryption envelope for private sources. Omit for public sources.
+    AttestationPayload:
       properties:
-        ephemeralPub:
+        registryVersion:
+          example: 42
+          type: integer
+        signaturesRequired:
+          example: 18
+          type: integer
+        sourceId:
+          example: 0xabc123...
           type: string
-          description: Ephemeral public key used to encrypt the source (hex).
-        nonceSym:
+        timestamp:
+          description: "Gateway-assigned round time in unix milliseconds: the start of the
+            round's 100 ms tick."
+          example: 1700100000000
+          type: integer
+        value:
+          description: Value is the fixed 32-byte packed attestation value (exact uint256
+            or tolerance int256).
+          example: 42150125000000...
           type: string
-          description: Symmetric encryption nonce (12 bytes, hex).
+      type: object
+    AttestationResponse:
+      properties:
+        data:
+          $ref: "#/components/schemas/AttestationData"
+        status:
+          example: completed
+          type: string
+      type: object
+    EncKeyBundleRequest:
+      properties:
         ciphertext:
           type: string
-          description: The encrypted source, with its `{{secret.NAME}}` placeholders filled in (hex).
         envelopes:
-          type: object
-          description: Per-node encrypted key envelopes. Keys are decimal node indices as strings; values are hex. Send one for every node in the registry; the gateway forwards each selected node only its own.
           additionalProperties:
             type: string
-    ErrorResponse:
+          type: object
+        ephemeralPub:
+          type: string
+        nonceSym:
+          type: string
       type: object
+    ErrorResponse:
       properties:
         error:
-          type: string
-          description: Human-readable error message.
           example: validation failed
-    ExecuteRequest:
+          type: string
       type: object
-      description: Request body for `POST /v1/round/execute`. With RequestAuth, `subscriptionOwner`, `consumerAuthority`, `authSig` and `authTimestamp` are also required. With a session token, omit `authSig` and `authTimestamp`; the two identity fields are optional.
-      required:
-        - signaturesRequired
-        - registryVersion
-        - source
+    ExecuteRequest:
       properties:
-        subscriptionOwner:
-          type: string
-          description: Subscription owner pubkey (base58). Equal to `consumerAuthority` for owner-direct requests. Optional with a session token; if sent it must match the session.
-          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        consumerAuthority:
-          type: string
-          description: "Consumer identity that signs RequestAuth (base58): the subscription owner, or a delegate of it. Optional with a session token; if sent it must match the session."
-          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        signaturesRequired:
-          type: integer
-          description: "Requested quorum: at least protocol `min_signers`, at most the subscription's `max_signers` (`403` above it) and the current node count."
-          example: 3
-        registryVersion:
-          type: integer
-          description: Active on-chain registry version. Must match the current version.
-          example: 42
         authSig:
+          description: >-
+            RequestAuth; omit it, and authTimestamp, when sending a session
+            bearer token instead.
+
+            Ed25519 signature (64 bytes, base58 or 0x-hex) by consumerAuthority over
+
+            keccak256("MOLPHA_REQAUTH_V1" || program_id || gateway || source_id ||
+
+            u8(signatures_required) || u64_le(authTimestamp)), where source_id is the
+
+            source's ID (the keccak256 of its canonical bytes). It only authorizes the request; it is not part of the round.
           type: string
-          description: |-
-            Ed25519 signature (64 bytes, base58 or `0x` hex) by `consumerAuthority` over
-            `keccak256("MOLPHA_REQAUTH_V1" || program_id || gateway_pda || source_id || u8(signaturesRequired) || u64_le(authTimestamp))`,
-            where `source_id` is the keccak256 of the canonical source. It only authorizes the request; it is not part of the round.
-            Omit it, and `authTimestamp`, when sending a session bearer token.
         authTimestamp:
-          type: integer
-          description: Unix time in SECONDS at which `authSig` was signed. Must be within `requestAuthWindowSeconds` (from `GET /v1/info`) of the gateway clock, in either direction. Unrelated to the round's millisecond `timestamp`, which the gateway assigns.
+          description: >-
+            Unix time in SECONDS at which authSig was signed. Must be within the
+            gateway's
+
+            request_auth.window_seconds (default 60) of the gateway clock, in either direction.
+
+            Unrelated to the round's millisecond timestamp, which the gateway assigns.
           example: 1700100000
-        source:
-          $ref: "#/components/schemas/SourceRequest"
-        sourceId:
+          type: integer
+        consumerAuthority:
+          description: >-
+            Consumer identity that signs RequestAuth (base58 pubkey): the
+            subscription owner, or a delegate of it.
+
+            Optional with a session token, which already names it; if sent it must match the session.
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
           type: string
-          description: Optional cross-check. If present it must equal the keccak256 of the canonical `source` (`400`, canonicalization mismatch, otherwise).
         encKeyBundle:
           allOf:
             - $ref: "#/components/schemas/EncKeyBundleRequest"
-          description: Optional encryption envelope. Send `null` or omit for public sources.
+          description: Optional end-to-end encryption envelope. Omit or send null for
+            plaintext sources.
+        registryVersion:
+          description: Active on-chain registry version; must match the current version.
+          example: 42
+          type: integer
+        requireProvider:
+          description: >-
+            RequireProvider asks for a round that the source's provider signer
+            also signs. The source must
+
+            carry a provenance block naming the provider. The provider is one of the signaturesRequired
+
+            signers (so signaturesRequired is at least 2 and the round has one node less). The committee
+
+            alone never answers it: if the provider's signer is down the request fails with 503.
+          type: boolean
+        signaturesRequired:
+          description: Requested quorum, bounded by protocol min_signers, the subscription
+            or delegate, and current node count.
+          example: 18
+          type: integer
+        source:
+          description: >-
+            Source is the source document (docs/source-format.md in the node
+            client): what to read, how the
+
+            reads become one value, and how that value becomes 32 bytes. Its canonical keccak256 is the
+
+            source ID. Key order and whitespace are free; a number is always a string.
+          type: object
+        sourceId:
+          description: >-
+            SourceID is optional: the 0x-prefixed ID the client derived for
+            Source. If present it must equal
+
+            the gateway's derivation, or the request is refused with 400.
+          example: "0x3f58dba30be7d05b93720a8c969d522d54e45244504d397259987437856aa476"
+          type: string
         sourcePayments:
-          type: array
-          description: Base64 x402 payloads for a paywalled API source, one per node in the round's eligible set. They pay the source, never Molpha.
+          description: >-
+            SourcePayments are base64 x402 payloads for a paywalled source, one
+            per
+
+            node in this round's eligible set. X402Source declares such a source
+
+            without them and returns the quote instead of running the round.
           items:
             type: string
+          type: array
+        subscriptionOwner:
+          description: >-
+            Subscription owner pubkey (base58). Equal to consumerAuthority for
+            owner-direct requests.
+
+            Optional with a session token; if sent it must match the session.
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
+          type: string
         x402Source:
           type: boolean
-          description: Declare a paywalled API source. Without `sourcePayments` the gateway returns the `402` quote instead of running the round.
+      type: object
     HealthResponse:
-      type: object
       properties:
         status:
-          type: string
-          description: Gateway health status.
           example: up
+          type: string
+      type: object
     InfoData:
-      type: object
-      required:
-        - gatewayAuthority
-        - gatewayPda
-        - programId
-        - requestAuthWindowSeconds
-        - roundTimeoutSeconds
-        - maxInflightRounds
-        - network
-        - sessionAuth
-        - publicOrigin
-        - sessionTtlSeconds
-        - sessionMaxTtlSeconds
-        - sessionChallengeTtlSeconds
       properties:
-        gatewayAuthority:
-          type: string
-          description: Base58 pubkey of the gateway's signing authority. The Gateway PDA that RequestAuth binds derives from it.
-          example: 6y8h8UJ8sVYvF7bDkAEHmZnNa2PfXrQkHBTqz1w9yQ7E
-        gatewayPda:
-          type: string
-          description: Gateway account, seeds `["molpha_gateway", gatewayAuthority]` under `programId`.
-          example: 4Nd1mYQzS5mQd9a8o3Yw2fGzLZk1h9dJ7R2sZb6xT3Vk
-        programId:
-          type: string
-          description: Molpha program the gateway settles against. Must match the client's program ID.
-          example: MoLPhaXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxX
-        requestAuthWindowSeconds:
-          type: integer
-          description: How far, in seconds and either direction, a RequestAuth `authTimestamp` may differ from the gateway clock.
-          example: 60
-        roundTimeoutSeconds:
-          type: integer
-          description: The longest the gateway waits for a round. A client's request timeout should exceed it.
-          example: 30
-        maxInflightRounds:
-          type: integer
-          description: Rounds the gateway runs at once; further requests wait briefly in a queue and then get `503` with `Retry-After`. Zero means unlimited.
-          example: 200
-        network:
-          type: string
-          description: CAIP-2 id of the Solana cluster this gateway serves, the network of an x402 payment and the chain of a sign-in message.
-          example: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
-        sessionAuth:
-          type: boolean
-          description: Whether sign-in sessions are enabled. When false, the `/v1/session` routes are not served and RequestAuth is the only authentication.
+        data:
+          description: Data reports whether Molpha Data (/v1/data/...) is served.
           example: true
+          type: boolean
+        gatewayAuthority:
+          description: GatewayAuthority is the base58 pubkey of this gateway's signing
+            authority; the Gateway PDA that RequestAuth binds derives from it.
+          example: 6y8h8UJ8sVYvF7bDkAEHmZnNa2PfXrQkHBTqz1w9yQ7E
+          type: string
+        gatewayPda:
+          description: GatewayPDA is the Gateway account, seeds ["molpha_gateway",
+            gatewayAuthority], under ProgramID.
+          example: 4Nd1mYQzS5mQd9a8o3Yw2fGzLZk1h9dJ7R2sZb6xT3Vk
+          type: string
+        maxInflightRounds:
+          description: MaxInflightRounds is the number of rounds the gateway runs at once
+            (limits.max_inflight_rounds); further requests wait briefly in a
+            queue and then get 503 with Retry-After. Zero means unlimited. A
+            client driving many feeds should keep its own concurrency near this.
+          example: 200
+          type: integer
+        network:
+          description: "Network is the CAIP-2 id of the Solana cluster this gateway serves
+            (agent.x402_network): the network of an x402 payment and the chain
+            of a sign-in message."
+          example: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
+          type: string
+        preview:
+          description: Preview reports whether POST /v1/source/preview is served.
+          example: true
+          type: boolean
+        previewChains:
+          description: >-
+            PreviewChains are the CAIP-2 ids of the chains whose inputs the
+            preview runs (on a node); empty
+
+            when it previews http sources only.
+          items:
+            type: string
+          type: array
+        programId:
+          description: ProgramID is the Molpha program this gateway settles against.
+          example: MoLPhaXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxX
+          type: string
         publicOrigin:
-          type: string
-          description: Origin a sign-in message must be signed for; empty when sessions are disabled.
+          description: PublicOrigin is the origin a sign-in message must be signed for;
+            empty when sessions are disabled.
           example: https://gateway.molpha.io
-        sessionTtlSeconds:
-          type: integer
-          description: A session's default lifetime in seconds; zero when sessions are disabled.
-          example: 1800
-        sessionMaxTtlSeconds:
-          type: integer
-          description: The longest session lifetime a client may request, in seconds; zero when sessions are disabled.
-          example: 3600
-        sessionChallengeTtlSeconds:
-          type: integer
-          description: How long a sign-in message may be exchanged after it was issued, in seconds; zero when sessions are disabled.
-          example: 300
-    InfoResponse:
-      type: object
-      properties:
-        status:
           type: string
-          example: ok
+        requestAuthWindowSeconds:
+          description: RequestAuthWindowSeconds is how far, in seconds and either
+            direction, a RequestAuth authTimestamp may differ from the gateway
+            clock (request_auth.window_seconds).
+          example: 60
+          type: integer
+        roundTimeoutSeconds:
+          description: RoundTimeoutSeconds is the longest the gateway waits for a round
+            (node.agg_wait_seconds). A client's request timeout should exceed
+            it, or the client gives up on rounds the gateway is still running.
+          example: 30
+          type: integer
+        sessionAppOrigins:
+          description: >-
+            SessionAppOrigins are the web app origins a sign-in message may name
+            instead of publicOrigin
+
+            (GET /v1/session/challenge?origin=); empty when none are configured.
+          items:
+            type: string
+          type: array
+        sessionAuth:
+          description: SessionAuth reports whether sign-in sessions are enabled
+            (session.public_origin is set). When false the /v1/session routes
+            are not served and RequestAuth is the only authentication.
+          example: true
+          type: boolean
+        sessionChallengeTtlSeconds:
+          example: 300
+          type: integer
+        sessionMaxTtlSeconds:
+          example: 3600
+          type: integer
+        sessionTtlSeconds:
+          description: SessionTTLSeconds is a session's default lifetime,
+            SessionMaxTTLSeconds the most a client may request, and
+            SessionChallengeTTLSeconds how long a sign-in message may be
+            exchanged after it was issued. Zero when sessions are disabled.
+          example: 1800
+          type: integer
+      type: object
+    InfoResponse:
+      properties:
         data:
           $ref: "#/components/schemas/InfoData"
-    NodeResponse:
+        status:
+          example: ok
+          type: string
       type: object
+    NodeResponse:
       properties:
-        index:
-          type: integer
-          description: Node index in the registry version.
-          example: 0
         address:
           type: string
-          description: libp2p multiaddr of the node, `/ip4/<ip>/tcp/<port>`.
-          example: /ip4/203.0.113.10/tcp/4001
+        index:
+          example: 0
+          type: integer
         peerId:
           type: string
-          description: libp2p peer ID used for round dispatch.
         signingKey:
           type: string
-          description: Compressed secp256k1 signing public key (33 bytes, hex).
-    NodesData:
       type: object
+    NodesData:
       properties:
         nodes:
-          type: array
           items:
             $ref: "#/components/schemas/NodeResponse"
+          type: array
         registry:
           $ref: "#/components/schemas/RegistryResponse"
-    NodesResponse:
       type: object
+    NodesResponse:
       properties:
-        status:
-          type: string
-          example: ok
         data:
           $ref: "#/components/schemas/NodesData"
-    PaymentExtensions:
+        status:
+          example: ok
+          type: string
       type: object
-      description: Non-Molpha payment terms carried beside `accepts`.
+    PreviewData:
       properties:
-        upstream:
-          $ref: "#/components/schemas/UpstreamQuote"
-    PaymentRequirements:
-      type: object
-      description: One accepted x402 v2 payment option. The payment must match it exactly.
-      properties:
-        scheme:
-          type: string
-          description: Payment scheme.
-          example: exact
-        network:
-          type: string
-          description: Solana CAIP-2 network identifier.
-          example: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
-        amount:
-          type: string
-          description: "Round price in USDC atomic units (decimal string): `x402_round_base + (signatures_required + registry.redundancy_buffer) * reward_per_signature`."
-          example: "1030"
-        asset:
-          type: string
-          description: USDC mint address from the on-chain `ProtocolConfig`.
-        payTo:
-          type: string
-          description: Protocol treasury owner, the `ProtocolConfig` PDA. Never the gateway.
-        maxTimeoutSeconds:
-          type: integer
-          description: Suggested timeout for completing the payment.
-          example: 60
-        extra:
-          type: object
-          description: "Facilitator and request binding fields: `feePayer` (the facilitator's fee payer) and `memo` (hex `MOLPHA_X402_REQUEST_V1` commitment to program, gateway, source, quorum and registry version)."
-          additionalProperties:
-            type: string
-    PaymentRequiredResponse:
-      type: object
-      description: x402 v2 payment requirements, returned with `402` and base64-encoded in the `PAYMENT-REQUIRED` header.
-      properties:
-        x402Version:
-          type: integer
-          description: x402 protocol version.
-          example: 2
         error:
-          type: string
-          description: Why payment is required or was rejected.
-        resource:
-          $ref: "#/components/schemas/PaymentResource"
-        accepts:
-          type: array
-          description: Accepted Molpha payment options. Empty on `POST /v1/round/execute`, where only the API source requires payment.
+          allOf:
+            - $ref: "#/components/schemas/PreviewError"
+          description: Error is the stage the first fetch failed at; absent when it gave a
+            value.
+        inputs:
           items:
-            $ref: "#/components/schemas/PaymentRequirements"
-        extensions:
-          $ref: "#/components/schemas/PaymentExtensions"
-    PaymentResource:
+            $ref: "#/components/schemas/PreviewInput"
+          type: array
+        policy:
+          allOf:
+            - $ref: "#/components/schemas/PreviewPolicy"
+          description: >-
+            Policy is what the source's policy concluded; absent for a source
+            without a policy. It is set
+
+            also when the run failed, for want of a fallback (error.stage "policy inconclusive") or otherwise.
+        second:
+          description: Second says what the second fetch gave when it was not the same
+            value.
+          type: string
+        secondInputs:
+          description: SecondInputs say where the second run of a chain source read each
+            input; absent for http sources.
+          items:
+            $ref: "#/components/schemas/PreviewInputRead"
+          type: array
+        source:
+          description: "Source is the source in canonical form: what was run, and what an
+            execute request sends."
+          type: object
+        sourceId:
+          description: SourceID is the keccak256 of the canonical source, hex without 0x.
+          type: string
+        stable:
+          description: Stable is true when a second fetch a second later encoded the same
+            value.
+          type: boolean
+        timestampMs:
+          description: >-
+            TimestampMs is the round timestamp the first fetch was evaluated at
+            (unix ms on the 100 ms grid):
+
+            what $ts, $tsMs and freshness rules read. Absent for a chain source, run on a node at its own time.
+          example: 1795000000500
+          type: integer
+        value:
+          allOf:
+            - $ref: "#/components/schemas/PreviewValue"
+          description: Value is what nodes would sign, from the first fetch; absent when
+            it failed.
       type: object
+    PreviewError:
       properties:
+        input:
+          type: string
+        message:
+          type: string
+        stage:
+          example: fetching data
+          type: string
+      type: object
+    PreviewField:
+      properties:
+        name:
+          type: string
+        type:
+          enum:
+            - decimal
+            - string
+            - bool
+            - bytes
+            - "null"
+          type: string
+        value:
+          type: string
+      type: object
+    PreviewInput:
+      properties:
+        block:
+          description: Block is the block (evm, starknet) or slot (svm) a chain input was
+            read at.
+          type: integer
+        body:
+          description: Body is the response, or the upstream's error text, as text, or hex
+            when bodyHex is set.
+          type: string
+        bodyHex:
+          type: boolean
+        durationMs:
+          type: integer
+        error:
+          description: Error is a chain input's own failure.
+          type: string
+        fields:
+          items:
+            $ref: "#/components/schemas/PreviewField"
+          type: array
+        kind:
+          enum:
+            - http
+            - evm
+            - starknet
+            - svm
+          type: string
+        method:
+          type: string
+        name:
+          type: string
+        observedAtMs:
+          description: ObservedAtMs is when a chain input's state was observed, unix
+            milliseconds.
+          type: integer
+        status:
+          description: the upstream's HTTP status when it refused
+          type: integer
+        truncated:
+          type: boolean
         url:
           type: string
-          description: Absolute URL of the request.
-          example: https://gateway.molpha.io/v1/x402/execute
-        description:
-          type: string
-          example: Molpha oracle round
-        mimeType:
-          type: string
-          example: application/json
-    ProviderAggregation:
       type: object
-      description: The aggregation the provider's feeds require.
+    PreviewInputRead:
       properties:
-        mode:
-          type: string
-          example: tolerance
-        minSignatures:
+        block:
           type: integer
+        name:
+          type: string
+        observedAtMs:
+          type: integer
+      type: object
+    PreviewPolicy:
+      properties:
+        agg:
+          description: Agg is the combined value; absent when the combine step failed.
+          example: "65000.12"
+          type: string
+        candidates:
+          items:
+            $ref: "#/components/schemas/PreviewPolicyCandidate"
+          type: array
+        n:
+          description: N is the number of qualifying candidates.
+          type: integer
+        outcome:
+          description: Outcome is conclusive or inconclusive; absent when the policy
+            refused before reaching one.
+          enum:
+            - conclusive
+            - inconclusive
+          type: string
+        reason:
+          description: >-
+            Reason is the INCONCLUSIVE reason code (0x01 insufficient sources,
+            0x02 spread, 0x03 primary
+
+            disagrees, 0x10 and up an inconclusiveIf entry); absent when conclusive.
+          example: "0x01"
+          type: string
+        signed:
+          description: "Signed is true when the outcome was inconclusive and the fallback
+            was signed: value is then the fallback."
+          type: boolean
+      type: object
+    PreviewPolicyCandidate:
+      properties:
+        error:
+          description: Error is fetch or eval when an error disqualified the candidate.
+          enum:
+            - fetch
+            - eval
+          type: string
+        errorMessage:
+          type: string
+        name:
+          type: string
+        qualified:
+          type: boolean
+        rule:
+          description: Rule is the index of the first rule that was false; absent when
+            none was.
+          type: integer
+        value:
+          description: Value is a qualified candidate's value; absent for a chain source.
+          type: string
+      type: object
+    PreviewRequest:
+      properties:
+        source:
+          description: Source is a source document, as the `source` of an execute request.
+          type: object
+      type: object
+    PreviewResponse:
+      properties:
+        data:
+          $ref: "#/components/schemas/PreviewData"
+        status:
+          example: ok
+          type: string
+      type: object
+    PreviewValue:
+      properties:
+        decimals:
+          example: 8
+          type: integer
+        display:
+          example: "67412.18"
+          type: string
+        encoded:
+          example: "0x000000000000000000000000000000000000000000000000000006219ec58280"
+          type: string
+        preimage:
+          description: Preimage is what a keccak256 output hashed, 0x hex; absent for
+            other outputs.
+          type: string
+        type:
+          example: int256
+          type: string
+      type: object
+    ProviderAggregation:
+      properties:
+        minSignatures:
           example: 3
+          type: integer
+        mode:
+          example: tolerance
+          type: string
         reason:
           type: string
-    ProviderCredential:
       type: object
-      description: How an `api_key` flow is authorized.
+    ProviderCredential:
       properties:
-        mode:
+        header:
+          example: x-api-key
           type: string
-          description: "`sponsored`: the gateway holds the key and the caller supplies none."
+        mode:
+          description: 'Mode is "sponsored": the gateway holds the key and the caller
+            supplies none.'
           enum:
             - sponsored
           example: sponsored
-        header:
           type: string
-          description: Request header that carries the key.
-          example: x-api-key
-    ProviderDetail:
       type: object
+    ProviderDetail:
       properties:
-        id:
-          type: string
-          example: tickerlayer
-        name:
-          type: string
-          example: TickerLayer
+        aggregation:
+          $ref: "#/components/schemas/ProviderAggregation"
         description:
+          type: string
+        disclosure:
+          description: Disclosure is how a value from this provider must be described to
+            its users.
           type: string
         docsUrl:
           type: string
-        termsUrl:
-          type: string
-          description: The provider's data licence.
-        disclosure:
-          type: string
-          description: How a value from this provider must be described to its users.
-        aggregation:
-          $ref: "#/components/schemas/ProviderAggregation"
-        operations:
-          type: array
-          description: The provider routes the gateway acts on. Any other route of the provider is an ordinary source and never receives a sponsored credential.
-          items:
-            $ref: "#/components/schemas/ProviderOperation"
         flows:
-          type: array
-          description: The access flows the gateway can serve now, each with its own host and feeds.
+          description: Flows are the access flows the gateway can serve now, each with its
+            own host and feeds.
           items:
             $ref: "#/components/schemas/ProviderFlow"
-    ProviderFeed:
+          type: array
+        id:
+          example: tickerlayer
+          type: string
+        name:
+          example: TickerLayer
+          type: string
+        operations:
+          description: >-
+            Operations are the provider routes the gateway acts on. Any other
+            route of the
+
+            provider is an ordinary source and never receives a sponsored credential.
+          items:
+            $ref: "#/components/schemas/ProviderOperation"
+          type: array
+        termsUrl:
+          description: TermsURL is the provider's data licence.
+          type: string
       type: object
-      description: A ready-made source. Send `source` as given; any change changes the `sourceId`.
+    ProviderFeed:
       properties:
         id:
-          type: string
           example: btcusd
-        title:
           type: string
-          example: BTC/USD last trade
         operation:
-          type: string
           example: crypto.trade_last
-        symbol:
           type: string
-          example: BTCUSD
-        sourceId:
-          type: string
-          description: Hex keccak256 of the canonical `source`.
         source:
-          $ref: "#/components/schemas/SourceRequest"
-    ProviderFlow:
-      type: object
-      description: One way to access the provider.
-      properties:
-        kind:
+          description: Source is the feed's source document, in canonical form.
+          type: object
+        sourceId:
+          description: SourceID is the hex keccak256 of the canonical source.
           type: string
+        symbol:
+          example: BTCUSD
+          type: string
+        title:
+          example: BTC/USD last trade
+          type: string
+      type: object
+    ProviderFlow:
+      properties:
+        baseUrl:
+          example: https://x402-testnet.tickerlayer.com
+          type: string
+        credential:
+          allOf:
+            - $ref: "#/components/schemas/ProviderCredential"
+          description: Credential is set for the api_key flow.
+        feeds:
+          items:
+            $ref: "#/components/schemas/ProviderFeed"
+          type: array
+        kind:
           enum:
             - api_key
             - x402
           example: x402
-        baseUrl:
           type: string
-          example: https://x402-testnet.tickerlayer.com
         pathPrefix:
-          type: string
-          description: Present only when the flow has one.
           example: /v1
-        credential:
-          allOf:
-            - $ref: "#/components/schemas/ProviderCredential"
-          description: Set for the `api_key` flow.
+          type: string
         x402:
           allOf:
             - $ref: "#/components/schemas/ProviderX402"
-          description: Set for the `x402` flow.
-        feeds:
-          type: array
-          items:
-            $ref: "#/components/schemas/ProviderFeed"
+          description: X402 is set for the x402 flow.
+      type: object
     ProviderOperation:
-      type: object
-      description: A provider route the gateway acts on.
       properties:
-        id:
-          type: string
-          example: crypto.trade_last
         assetClass:
-          type: string
           example: crypto
+          type: string
+        id:
+          example: crypto.trade_last
+          type: string
         path:
-          type: string
-          description: Relative to the flow's `baseUrl` and `pathPrefix`; `:symbol` is its parameter.
+          description: Path is relative to the flow's baseUrl and pathPrefix; ":symbol" is
+            its parameter.
           example: /crypto/trade/last/:symbol
+          type: string
         symbolExample:
-          type: string
           example: BTCUSD
-    ProviderResponse:
-      type: object
-      properties:
-        status:
           type: string
-          example: ok
+      type: object
+    ProviderResponse:
+      properties:
         data:
           $ref: "#/components/schemas/ProviderDetail"
-    ProviderSummary:
+        status:
+          example: ok
+          type: string
       type: object
+    ProviderSource:
       properties:
-        id:
+        flow:
+          enum:
+            - api_key
+            - x402
+          example: api_key
           type: string
+        operation:
+          example: crypto.trade_last
+          type: string
+        provider:
           example: tickerlayer
-        name:
           type: string
-          example: TickerLayer
+        source:
+          description: "Source is the source document, in canonical form: send it as given."
+          type: object
+        sourceId:
+          description: SourceID is the keccak256 of the canonical source, hex without 0x,
+            as feeds report it.
+          type: string
+        symbol:
+          example: BTCUSD
+          type: string
+      type: object
+    ProviderSourceResponse:
+      properties:
+        data:
+          $ref: "#/components/schemas/ProviderSource"
+        status:
+          example: ok
+          type: string
+      type: object
+    ProviderSummary:
+      properties:
         description:
           type: string
+        feedCount:
+          example: 6
+          type: integer
         flows:
-          type: array
-          description: The access flows the gateway can serve now.
+          description: Flows are the access flows the gateway can serve now.
+          example:
+            - x402
           items:
-            type: string
             enum:
               - api_key
               - x402
-          example:
-            - x402
-        feedCount:
-          type: integer
-          description: Number of distinct feeds across the flows.
-          example: 6
-    ProviderX402:
-      type: object
-      description: The provider's x402 service. The caller pays the provider directly; prices and payee are the provider's own, in its `402` or its catalog.
-      properties:
-        scheme:
-          type: string
-          example: exact
-        version:
-          type: integer
-          example: 2
-        network:
-          type: string
-          example: eip155:84532
-        asset:
-          type: string
-          example: "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
-        assetName:
-          type: string
-          example: USDC
-        paymentModes:
-          type: array
-          description: "`per_node` means one payment per eligible node."
-          items:
             type: string
-            enum:
-              - per_node
-          example:
-            - per_node
+          type: array
+        id:
+          example: tickerlayer
+          type: string
+        name:
+          example: TickerLayer
+          type: string
+      type: object
+    ProviderX402:
+      properties:
+        asset:
+          example: 1.9551945435078646e+46
+          type: string
+        assetName:
+          example: USDC
+          type: string
         catalogUrl:
           type: string
-    ProvidersData:
+        network:
+          example: eip155:84532
+          type: string
+        paymentModes:
+          description: 'PaymentModes: "per_node" means one payment per eligible node.'
+          example:
+            - per_node
+          items:
+            enum:
+              - per_node
+            type: string
+          type: array
+        scheme:
+          example: exact
+          type: string
+        version:
+          example: 2
+          type: integer
       type: object
+    ProvidersData:
       properties:
         providers:
-          type: array
-          description: Enabled providers. Empty when none is enabled.
           items:
             $ref: "#/components/schemas/ProviderSummary"
-    ProvidersResponse:
+          type: array
       type: object
+    ProvidersResponse:
       properties:
-        status:
-          type: string
-          example: ok
         data:
           $ref: "#/components/schemas/ProvidersData"
+        status:
+          example: ok
+          type: string
+      type: object
     RegistryResponse:
-      type: object
-      description: Selection policy of the same snapshot as the node list. Always present on a `200` response.
       properties:
-        version:
-          type: integer
-          description: Current registry version.
-          example: 42
         nodeCount:
-          type: integer
+          description: >-
+            NodeCount is the number of live nodes. Each node's index is its
+            registry slot, which is
+
+            stable for as long as the node is in the registry; removed nodes leave holes.
           example: 20
-        redundancyBuffer:
           type: integer
+        redundancyBuffer:
           example: 2
-    SIWXInfo:
+          type: integer
+        slotCount:
+          description: "SlotCount is the registry's slot count, holes included: every node
+            index is below it."
+          example: 20
+          type: integer
+        version:
+          example: 42
+          type: integer
       type: object
-      description: The sign-in message fields, in the shape of the x402 `sign-in-with-x` extension.
+    SIWXInfo:
       properties:
         domain:
-          type: string
           example: gateway.molpha.io
-        uri:
           type: string
-          example: https://gateway.molpha.io/v1/session
-        version:
+        expirationTime:
+          example: 2026-10-07T12:05:00.000Z
           type: string
-          example: "1"
-        statement:
+        issuedAt:
+          example: 2026-10-07T12:00:00.000Z
           type: string
         nonce:
-          type: string
           example: 5f3a9c0e7b1d4a26c8e0f1a2b3c4d5e6
-        issuedAt:
           type: string
-          example: "2026-10-07T12:00:00.000Z"
-        expirationTime:
-          type: string
-          example: "2026-10-07T12:05:00.000Z"
         resources:
-          type: array
           items:
             type: string
-    SIWXSupportedChain:
+          type: array
+        statement:
+          type: string
+        uri:
+          example: https://gateway.molpha.io/v1/session
+          type: string
+        version:
+          example: "1"
+          type: string
       type: object
+    SIWXSupportedChain:
       properties:
         chainId:
-          type: string
           example: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
-        type:
           type: string
-          example: ed25519
         signatureScheme:
-          type: string
           example: siws
-    SessionChallengeData:
+          type: string
+        type:
+          example: ed25519
+          type: string
       type: object
-      description: The terms of one sign-in.
+    SchnorrSignature:
       properties:
+        commitment:
+          example: 02...
+          type: string
+        signature:
+          example: 01...
+          type: string
+        signersBitmap:
+          type: string
+      type: object
+    SessionChallengeData:
+      properties:
+        address:
+          description: Address is the key that must sign Message.
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
+          type: string
+        chainId:
+          example: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
+          type: string
         info:
           $ref: "#/components/schemas/SIWXInfo"
+        message:
+          description: Message is the exact UTF-8 text to sign, with no trailing newline.
+          type: string
+        owner:
+          description: Owner is the subscription owner the session is for; equal to
+            Address for the owner itself.
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
+          type: string
         supportedChains:
-          type: array
           items:
             $ref: "#/components/schemas/SIWXSupportedChain"
-        address:
-          type: string
-          description: The key that must sign `message`.
-          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        owner:
-          type: string
-          description: The subscription owner the session is for; equal to `address` for the owner itself.
-          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        chainId:
-          type: string
-          example: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1
-        message:
-          type: string
-          description: The exact UTF-8 text to sign, with no trailing newline.
-    SessionChallengeResponse:
+          type: array
       type: object
+    SessionChallengeResponse:
       properties:
-        status:
-          type: string
-          example: ok
         data:
           $ref: "#/components/schemas/SessionChallengeData"
-    SessionData:
-      type: object
-      description: A new session. The token is returned once and is not recoverable.
-      properties:
-        token:
-          type: string
-          description: "Sent as `Authorization: Bearer <token>` on `POST /v1/round/execute`."
-          example: molpha_sess_2tq1m0Yk3fJmJ1m9c0vX8q7Wb5sZr4nH6uL2pD9aE0g
-        tokenType:
-          type: string
-          example: Bearer
-        sessionId:
-          type: string
-          description: Identifies the session in the gateway's records; it is not a credential.
-          example: 9f2c4e6a8b0d1f3a5c7e9b1d3f5a7c9e
-        authority:
-          type: string
-          description: The key that signed in.
-          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        owner:
-          type: string
-          description: The subscription owner the session acts under.
-          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
-        role:
-          type: string
-          description: "`owner` or `delegate`."
-          example: delegate
-        gatewayPda:
-          type: string
-          example: 4Nd1mYQzS5mQd9a8o3Yw2fGzLZk1h9dJ7R2sZb6xT3Vk
-        programId:
-          type: string
-          example: MoLPhaXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxX
-        issuedAt:
-          type: integer
-          description: Unix seconds.
-          example: 1791374400
-        expiresAt:
-          type: integer
-          description: Unix seconds.
-          example: 1791376200
-    SessionResponse:
-      type: object
-      properties:
         status:
-          type: string
           example: ok
+          type: string
+      type: object
+    SessionData:
+      properties:
+        authority:
+          description: Authority is the key that signed in; Owner the subscription it acts
+            under.
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
+          type: string
+        expiresAt:
+          example: 1791376200
+          type: integer
+        gatewayPda:
+          example: 4Nd1mYQzS5mQd9a8o3Yw2fGzLZk1h9dJ7R2sZb6xT3Vk
+          type: string
+        issuedAt:
+          description: IssuedAt and ExpiresAt are unix seconds.
+          example: 1791374400
+          type: integer
+        owner:
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
+          type: string
+        programId:
+          example: MoLPhaXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxXxX
+          type: string
+        role:
+          description: Role is "owner" or "delegate".
+          example: delegate
+          type: string
+        sessionId:
+          description: SessionID identifies the session in the gateway's records; it is
+            not a credential.
+          example: 9f2c4e6a8b0d1f3a5c7e9b1d3f5a7c9e
+          type: string
+        token:
+          description: "Token is sent as `Authorization: Bearer <token>` on POST
+            /v1/round/execute."
+          example: molpha_sess_2tq1m0Yk3fJmJ1m9c0vX8q7Wb5sZr4nH6uL2pD9aE0g
+          type: string
+        tokenType:
+          example: Bearer
+          type: string
+      type: object
+    SessionResponse:
+      properties:
         data:
           $ref: "#/components/schemas/SessionData"
-    SessionSignInRequest:
+        status:
+          example: ok
+          type: string
       type: object
-      description: Optional body of `POST /v1/session`.
+    SessionSignInRequest:
       properties:
         ttlSeconds:
-          type: integer
-          description: Asks for a shorter session than the default; at most `sessionMaxTtlSeconds` from `GET /v1/info`. Omit it for the default lifetime.
+          description: TTLSeconds asks for a shorter session than the default; at most
+            sessionMaxTtlSeconds from GET /v1/info.
           example: 900
-    UpstreamQuote:
+          type: integer
       type: object
-      description: Quote for a paywalled API source. The caller pays the source directly, one authorization per eligible node.
+    SessionStatusData:
       properties:
-        provider:
+        authority:
+          description: Authority is the key that signed in; Owner the subscription it acts
+            under.
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
           type: string
-          description: ID of the integrated provider whose x402 host the source is on. Present only for such a source.
-        resource:
+        delegate:
+          allOf:
+            - $ref: "#/components/schemas/SessionStatusDelegate"
+          description: Delegate is the delegate's own cap; null for an owner, and for a
+            delegate whose delegate account no longer exists.
+          nullable: true
+        expiresAt:
+          description: ExpiresAt is when the session ends.
+          example: 1791376200
+          type: integer
+        owner:
+          example: 7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU
           type: string
-          description: The source URL.
-        signaturesRequired:
+        role:
+          description: Role is "owner" or "delegate".
+          example: owner
+          type: string
+        sessionId:
+          example: 9f2c4e6a8b0d1f3a5c7e9b1d3f5a7c9e
+          type: string
+        subscription:
+          $ref: "#/components/schemas/SessionStatusSubscription"
+        usage:
+          allOf:
+            - $ref: "#/components/schemas/SessionStatusUsage"
+          description: Usage is the current term's quota use; null when the subscription
+            is not active.
+          nullable: true
+      type: object
+    SessionStatusDelegate:
+      properties:
+        maxRounds:
+          description: "MaxRounds is the per-term cap on this delegate's own rounds: the
+            smaller of the plan's maxRounds and the delegate's limit."
+          example: 5000
           type: integer
-        redundancyBuffer:
+      type: object
+    SessionStatusResponse:
+      properties:
+        data:
+          $ref: "#/components/schemas/SessionStatusData"
+        status:
+          example: ok
+          type: string
+      type: object
+    SessionStatusSubscription:
+      properties:
+        active:
+          description: Active says the signed-in key may run rounds under the subscription
+            now.
+          example: true
+          type: boolean
+        maxRounds:
+          description: MaxRounds is the plan's per-term round quota, owner-wide.
+          example: 100000
           type: integer
-        nodeCount:
+        maxSigners:
+          example: 5
           type: integer
-        eligibleSetSize:
+        validUntil:
+          example: 1793966400
           type: integer
-          description: Number of source authorizations to sign.
-        supportedX402Versions:
-          type: array
-          items:
-            type: integer
+      type: object
+    SessionStatusUsage:
+      properties:
+        termEndsAt:
+          description: TermEndsAt is when the current term ends and the counters reset.
+          example: 1791892800
+          type: integer
+        used:
+          description: Used counts rounds charged to the subscription this term, by every
+            key.
+          example: 1234
+          type: integer
+        usedByYou:
+          description: UsedByYou counts the signed-in key's own rounds this term.
+          example: 321
+          type: integer
+      type: object
+    SimulateData:
+      properties:
         error:
-          type: string
-          description: The source's own response when it was paywalled without being declared.
-    X402ExecuteRequest:
-      type: object
-      description: Request body for `POST /v1/x402/execute`. It carries no timestamp and no payer, amount, signature or payment reference; payment is in `PAYMENT-SIGNATURE`.
-      required:
-        - signatures_required
-        - registry_version
-        - source
-      properties:
-        signatures_required:
-          type: integer
-          description: Requested quorum for this round. Must be at least protocol `min_signers` and at most the current node count.
-          example: 3
-        registry_version:
-          type: integer
-          description: Active on-chain registry version. Must match the current version.
-          example: 42
+          allOf:
+            - $ref: "#/components/schemas/PreviewError"
+          description: Error is the stage the source refused at; absent when it gave a
+            value.
+        inputs:
+          items:
+            $ref: "#/components/schemas/SimulatedRead"
+          type: array
+        policy:
+          allOf:
+            - $ref: "#/components/schemas/PreviewPolicy"
+          description: Policy is what the source's policy concluded; absent for a source
+            without a policy.
         source:
-          $ref: "#/components/schemas/SourceRequest"
+          type: object
         sourceId:
           type: string
-          description: Optional cross-check. If present it must equal the keccak256 of the canonical `source` (`400` otherwise).
+        timestampMs:
+          description: TimestampMs is the round timestamp the source was evaluated at.
+          example: 1795000000500
+          type: integer
+        value:
+          allOf:
+            - $ref: "#/components/schemas/PreviewValue"
+          description: Value is what nodes would sign over these inputs; absent when the
+            source refused.
+      type: object
+    SimulateField:
+      properties:
+        type:
+          enum:
+            - decimal
+            - string
+            - bool
+            - bytes
+            - "null"
+          type: string
+        value:
+          type: string
+      type: object
+    SimulateInput:
+      properties:
+        block:
+          description: Block is the block or slot a chain input was read at.
+          type: integer
+        body:
+          example: '{"price":"65000.12"}'
+          type: string
+        bodyHex:
+          type: boolean
+        error:
+          description: "Error marks the input as failed: fetch or decode."
+          enum:
+            - fetch
+            - decode
+          type: string
+        fields:
+          additionalProperties:
+            $ref: "#/components/schemas/SimulateField"
+          description: Fields are decoded fields by name.
+          type: object
+      type: object
+    SimulateRequest:
+      properties:
+        inputs:
+          additionalProperties:
+            $ref: "#/components/schemas/SimulateInput"
+          description: Inputs gives what every input of the source returned, by input name.
+          type: object
+        source:
+          description: Source is a source document, as the `source` of an execute request.
+          type: object
+        timestampMs:
+          description: >-
+            TimestampMs is the round timestamp the source is evaluated at (unix
+            milliseconds on the 100 ms
+
+            grid); absent takes the gateway's clock.
+          example: 1795000000500
+          type: integer
+      type: object
+    SimulateResponse:
+      properties:
+        data:
+          $ref: "#/components/schemas/SimulateData"
+        status:
+          example: ok
+          type: string
+      type: object
+    SimulatedRead:
+      properties:
+        block:
+          type: integer
+        error:
+          description: Error is fetch or decode when the input failed (given as an error,
+            or a body its decode refused).
+          type: string
+        fields:
+          items:
+            $ref: "#/components/schemas/PreviewField"
+          type: array
+        kind:
+          enum:
+            - http
+            - evm
+            - starknet
+            - svm
+          type: string
+        name:
+          type: string
+      type: object
+    X402ExecuteRequest:
+      properties:
         encKeyBundle:
           $ref: "#/components/schemas/EncKeyBundleRequest"
+        registry_version:
+          type: integer
+        requireProvider:
+          description: >-
+            RequireProvider asks for a round that the source's provider signer
+            also signs; the provider is
+
+            one of the signaturesRequired signers. See POST /v1/round/execute.
+          type: boolean
+        signatures_required:
+          type: integer
+        source:
+          description: Source is the source document; see POST /v1/round/execute.
+          type: object
+        sourceId:
+          description: SourceID is optional; if present it must equal the gateway's
+            derivation.
+          type: string
         sourcePayments:
-          type: array
-          description: Base64 x402 payloads for a paywalled API source, one per node in the round's eligible set. They pay the source, never Molpha.
+          description: >-
+            SourcePayments are base64 x402 payloads for a paywalled source, one
+            per
+
+            node in this round's eligible set. They pay the source, never Molpha.
           items:
             type: string
+          type: array
         x402Source:
           type: boolean
-          description: Declare a paywalled API source to be quoted in `extensions.upstream` before running the round.
-    X402StatusResponse:
       type: object
-      description: Where x402 payments go and what the next round costs.
+    X402StatusResponse:
       properties:
-        gateway:
-          type: string
-          description: Gateway PDA (base58).
         authority:
           type: string
-          description: Gateway authority public key (base58).
+        gateway:
+          type: string
         payTo:
           type: string
-          description: Protocol treasury owner, the `ProtocolConfig` PDA (base58). The x402 payee.
-        treasuryAta:
-          type: string
-          description: USDC associated token account of the protocol treasury.
-        quotedNextPrice:
-          type: string
-          description: Price of the next round at the requested quorum (USDC atomic units, decimal string).
-          example: "1030"
         pendingTickets:
           type: integer
-          description: This gateway's served rounds with no final ticket outcome yet.
-          example: 1
+        quotedNextPrice:
+          type: string
+        treasuryAta:
+          type: string
+      type: object
+    payment.Extensions:
+      properties:
+        upstream:
+          $ref: "#/components/schemas/payment.UpstreamQuote"
+      type: object
+    payment.Required:
+      properties:
+        accepts:
+          items:
+            $ref: "#/components/schemas/payment.Requirements"
+          type: array
+        error:
+          type: string
+        extensions:
+          allOf:
+            - $ref: "#/components/schemas/payment.Extensions"
+          description: |-
+            Extensions carries non-Molpha payment terms, currently the relayed
+            upstream-source quote. It never affects the accepted-requirements
+            byte comparison performed by Decode.
+        resource:
+          $ref: "#/components/schemas/payment.Resource"
+        x402Version:
+          type: integer
+      type: object
+    payment.Requirements:
+      properties:
+        amount:
+          type: string
+        asset:
+          type: string
+        extra:
+          additionalProperties:
+            type: string
+          type: object
+        maxTimeoutSeconds:
+          type: integer
+        network:
+          type: string
+        payTo:
+          type: string
+        scheme:
+          type: string
+      type: object
+    payment.Resource:
+      properties:
+        description:
+          type: string
+        mimeType:
+          type: string
+        url:
+          type: string
+      type: object
+    payment.UpstreamQuote:
+      properties:
+        eligibleSetSize:
+          type: integer
+        error:
+          type: string
+        nodeCount:
+          type: integer
+        provider:
+          description: Provider names the integrated provider whose paid host this is,
+            when it is one.
+          type: string
+        redundancyBuffer:
+          type: integer
+        resource:
+          type: string
+        signaturesRequired:
+          type: integer
+        supportedX402Versions:
+          items:
+            type: integer
+          type: array
+      type: object
+tags:
+  - name: health
+    description: Liveness
+  - name: gateway
+    description: Gateway identity, program and authentication settings
+  - name: nodes
+    description: The on-chain node set
+  - name: providers
+    description: Integrated data providers
+  - name: round
+    description: Subscription and delegate rounds
+  - name: session
+    description: Sign-in sessions (served when `GET /v1/info` reports `sessionAuth` true)
+  - name: source
+    description: Unsigned source preview and simulation
+  - name: x402
+    description: x402 pay-per-request rounds

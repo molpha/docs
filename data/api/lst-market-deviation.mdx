@@ -1,0 +1,21 @@
+---
+title: "LST market price against its exchange rate"
+sidebarTitle: "LST market price against its exchange rate"
+openapi: "data-openapi.json GET /v1/data/lst/marketDeviation"
+---
+
+Template `lst.marketDeviation@1` · Derived · LST market against redemption · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lst/marketDeviation` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lst/marketDeviation/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lst/marketDeviation/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lst/marketDeviation/source?chain=ethereum&pool=0x109830a1aaad605bbf02a9dfa7b0b92ec2fb7daa&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lst/marketDeviation?chain=ethereum&pool=0x109830a1aaad605bbf02a9dfa7b0b92ec2fb7daa&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0"
+```

@@ -1,13 +1,13 @@
 ---
 title: "Molpha"
 sidebarTitle: "Overview"
-description: "Turn any HTTP API into threshold-signed data that verifies on Solana, EVM and Starknet."
+description: "Turn API responses and on-chain state into threshold-signed data that verifies on Solana, EVM and Starknet."
 icon: "house"
 ---
 
 **Any API. One threshold signature. Every chain.**
 
-Molpha turns an HTTP API response into an **attestation**: a value fetched by independent nodes, agreed on, and signed once with a single aggregate Schnorr signature. The same attestation verifies on Solana, on EVM chains and on Starknet, and an AI agent, backend or smart contract can check it without trusting whoever delivered it.
+Molpha turns an API response or a piece of on-chain state into an **attestation**: a value fetched by independent nodes, agreed on, and signed once with a single aggregate Schnorr signature. The same attestation verifies on Solana, on EVM chains and on Starknet, and an AI agent, backend or smart contract can check it without trusting whoever delivered it.
 
 <CardGroup cols={3}>
   <Card icon="robot" href="/quickstarts/ai-agents" title="AI agents">
@@ -40,23 +40,23 @@ flowchart LR
 
 <Steps>
   <Step title="Define a source">
-    Describe the API call and the value to extract. Its `sourceId` is the hash of that config, so there is nothing to register. See [Sources and feeds](/concepts/feeds).
+    Write one JSON document: what to read (an HTTP API, a contract call, a Solana account), how to compute the value, and how it becomes 32 bytes. Its `sourceId` is the hash of that document, so there is nothing to register. See [Source format](/concepts/sources).
   </Step>
   <Step title="Request a round">
     Pay with a [subscription](/access-models/subscriptions) or per request over [x402](/access-models/x402). The gateway stamps the round and dispatches it.
   </Step>
   <Step title="Nodes sign once">
-    A deterministically selected group of registered nodes fetches the API independently, agrees on one value, and produces one aggregate signature. See [Rounds and attestations](/concepts/attestations).
+    A group of registered nodes fetches the source independently, agrees on one value (identical bytes, or a median in tolerance mode), and produces one aggregate signature. See [Rounds and attestations](/concepts/attestations).
   </Step>
   <Step title="Verify anywhere">
-    Submit the attestation to a Solana `Feed` account, or call `verify()` on EVM or Starknet. Verifiers re-derive the signer selection and check one signature against the node set they mirror.
+    Submit the attestation to a Solana `Feed` account, or call `verify()` on EVM or Starknet. Verifiers check that a quorum of live members of the named registry version signed, with one signature check.
   </Step>
 </Steps>
 
 ## Why it verifies everywhere
 
 - **No `chainId` in the signed message.** Every verifier checks the same bytes, so the same attestation is valid on every supported chain, with no bridge and no per-chain feed.
-- **The signer set is signed.** The bitmap of signers is part of the message and must fall inside the selection that verifiers re-derive themselves.
+- **The signer set is signed.** The bitmap of signers is part of the message, and every set bit must name a live member of the registry version.
 - **Stateless verification.** EVM and Starknet verifiers hold only a mirror of the node keys. Everything else arrives in calldata.
 - **Solana is the canonical chain.** The node registry, deposits, subscriptions, rewards and `Feed` accounts live in the Molpha Solana program.
 
@@ -64,7 +64,7 @@ flowchart LR
 
 | | |
 | --- | --- |
-| **Any HTTP API** | Prices, scores, statuses, documents: anything a public or private API returns. |
+| **Any API or chain** | Prices, scores, statuses, documents from public or private APIs, and contract or account state on EVM chains, Starknet and Solana. |
 | **Pull-based** | Rounds run when you ask. No heartbeat to fund, no feed to wait for. |
 | **Agent-ready** | An MCP server, hosted or local, with x402 pay-per-request and wallet sign-in. |
 | **USDC pricing** | Subscriptions and per-request payments in USDC on Solana. No protocol token. |

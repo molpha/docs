@@ -3,3 +3,17 @@ title: "Sign in"
 sidebarTitle: Session sign-in
 openapi: "gateway-openapi.yaml POST /v1/session"
 ---
+
+Exchanges a signed sign-in message for a session token. Send the x402 `sign-in-with-x` payload, base64-encoded, in the `SIGN-IN-WITH-X` header: the challenge's `info` fields plus `address`, `chainId`, `type` (`ed25519`), `signatureScheme` (`siws`) and the base58 `signature` over the message's UTF-8 bytes.
+
+<Note>
+Served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`; otherwise this route returns `404`.
+</Note>
+
+The gateway checks the message against its own terms (domain, URI, statement, chain, resources, dates), verifies the signature, and only then reads the chain: `address` must be the subscription owner with an active subscription, or hold a delegate account under that owner (`403` otherwise). A message opens at most one session.
+
+The body is optional. `ttlSeconds` asks for a shorter lifetime than the default (`sessionTtlSeconds`, 1800 on devnet); it may be at most `sessionMaxTtlSeconds` (3600 on devnet).
+
+The token is opaque and returned once. Send it as `Authorization: Bearer <token>` on [`POST /v1/round/execute`](/gateways/api/round-execute), with no `authSig` or `authTimestamp`. It expires at `data.expiresAt` (unix seconds), and never later than the subscription's term; sign in again for a new one. Treat it like a password: anyone holding it can spend the subscription's quota until it expires or you [sign out](/gateways/api/session-delete).
+
+A session only identifies the caller. Subscription and delegate access is read from chain for every round, so removing a delegate or letting the subscription lapse ends what its sessions can do.

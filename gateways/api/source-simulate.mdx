@@ -1,0 +1,30 @@
+---
+title: "Simulate a source"
+sidebarTitle: Source simulate
+openapi: "gateway-openapi.yaml POST /v1/source/simulate"
+---
+
+Evaluates a source over inputs you supply, with the nodes' own evaluator: the policy, transform, assertions and output encoding, exactly what a node does after it has read its inputs. Nothing is fetched, signed, charged or recorded. Use it to see what a source does with data you choose, for example a [policy's](/concepts/policies) outcome and fallback when one venue is down or out of band.
+
+Give every input of the source exactly one way:
+
+| Form | Meaning |
+| --- | --- |
+| `{"body": "<text>"}` (`"bodyHex": true` for hex) | An http response body, decoded with the source's own `decode` block. At most 1 MiB. A body the decode refuses is a failed input |
+| `{"fields": {"<name>": {"type", "value"}}, "block": n}` | The decoded fields (`decimal`, `string`, `bool`, `bytes` as `0x` hex, `null`). A chain input is given this way, with the block or slot it was read at |
+| `{"error": "fetch"}` or `{"error": "decode"}` | The input failed |
+
+```json
+{
+  "source": { "v": "1", "inputs": { "a": { "...": "..." }, "b": { "...": "..." } }, "policy": { "...": "..." } },
+  "inputs": {
+    "a": { "body": "{\"price\": \"65000.12\"}" },
+    "b": { "error": "fetch" }
+  },
+  "timestampMs": 1795000000500
+}
+```
+
+`timestampMs` is the round timestamp to evaluate at, unix milliseconds on the 100 ms grid; without it the gateway uses its clock. The answer has the shape of a [preview](/gateways/api/source-preview) without fetches: `inputs`, then either `value` or `error`, and `policy` for a source that has one.
+
+An unknown or missing input, a malformed field or a timestamp off the grid is `400`; a body over 4 MiB is `413`; a private source is `422`. Simulations share the preview's per-address limit (`429`) and capacity (`503`).

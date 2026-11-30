@@ -1,0 +1,27 @@
+---
+title: "Hyperliquid position health"
+sidebarTitle: "Hyperliquid position health"
+openapi: "data-openapi.json GET /v1/data/perp/hyperliquid/positionHealth"
+---
+
+Template `perp.hyperliquid.positionHealth@1` · Perps · Hyperliquid · reads Web API
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/perp/hyperliquid/positionHealth` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/perp/hyperliquid/positionHealth/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/perp/hyperliquid/positionHealth/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/perp/hyperliquid/positionHealth/source?coin=BTC&user=0x0937aa6d83c851d506433ab342387a337c8b512a"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/perp/hyperliquid/positionHealth?coin=BTC&user=0x0937aa6d83c851d506433ab342387a337c8b512a"
+```
+
+<Note>
+  Carry these notices when you show or pass the value on:
+
+  - Source: Hyperliquid public info API (api.hyperliquid.xyz), values as published. Hyperliquid does not endorse this republication. Oracle and mark prices are derived by Hyperliquid's validators from other exchanges' prices; markets on HIP-3 dexes are run by their deployers, who set their own oracle prices.
+</Note>

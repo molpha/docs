@@ -12,7 +12,7 @@ On Solana you can consume Molpha data three ways:
 | [Submit, then read](#submit-an-attestation) | You hold an attestation and want it on-chain as the feed's new value |
 | [Verify directly](#verify-directly-with-molpha-verifier) | Your program or service needs to check an attestation without writing a feed |
 
-Program ID: `MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs` on devnet (see [Deployments](/verifiers/deployments)). Accounts, instructions and epoch settlement are documented in [Solana program](/protocol/solana-program).
+Program ID: `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` on devnet (see [Deployments](/verifiers/deployments)). Accounts, instructions and epoch settlement are documented in [Solana program](/protocol/solana-program).
 
 ## Read a feed
 
@@ -21,15 +21,16 @@ A `Feed` account holds the latest attestation one submitter wrote for a source a
 ### From TypeScript
 
 ```ts
-const feed = await sdk.solana.readFeed(sourceId, signaturesRequired, submitter);
+const feed = await sdk.solana.readFeed(source.idHex, signaturesRequired, submitter);
 if (!feed) throw new Error("feed not created yet");
 
+// feed.timestamp is unix milliseconds; compare whole seconds with your clock.
 const ageSeconds = Math.floor(Date.now() / 1000) - Math.floor(feed.timestamp.toNumber() / 1000);
 if (ageSeconds < 0 || ageSeconds > 60) throw new Error(`stale feed: ${ageSeconds}s`);
 // feed.value is the 32 signed bytes; decode with the source's encoding
 ```
 
-`submitter` defaults to the SDK's wallet. To compute the address yourself, use `feedPda(deriveSourceId(source), signaturesRequired, submitter, MOLPHA_PROGRAM_ID)` from `@molpha/sdk` and fetch it with Anchor and `MOLPHA_IDL`.
+`submitter` defaults to the SDK's wallet. To compute the address yourself, use `feedPda(sourceIdBytes, signaturesRequired, submitter, MOLPHA_PROGRAM_ID)` from `@molpha/sdk` and fetch it with Anchor and `MOLPHA_IDL`.
 
 ### From your program
 
@@ -38,7 +39,7 @@ Pass the `Feed` PDA into your instruction and constrain its seeds, so a caller c
 ```rust
 use anchor_lang::prelude::*;
 
-pub const MOLPHA_PROGRAM_ID: Pubkey = pubkey!("MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs");
+pub const MOLPHA_PROGRAM_ID: Pubkey = pubkey!("MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB");
 
 #[derive(Accounts)]
 #[instruction(source_id: [u8; 32], signatures_required: u8, submitter: Pubkey)]
@@ -82,48 +83,88 @@ Account integers are little-endian Borsh. For typed access, use Anchor's `declar
 const { signature, feed } = await sdk.solana.submitAttestation(attestation);
 ```
 
+The instruction takes the attestation, an optional `raw_value` and a `coalition_key`: the affine sum of the signers' public keys. The program reads every signer's key from the registry version the attestation names and checks the supplied sum against its own, which is cheaper than computing the affine point itself. The key is unsigned; a wrong one only fails the instruction with `InvalidCoalitionKey`. The SDK computes it from the same registry version unless you pass `coalitionKey`.
+
 The program accepts the write only if:
 
-- the registry version is current, or superseded but still inside its grace period;
-- `timestamp / 1000` is within the settlement window and no more than 60 seconds ahead of the cluster clock;
-- `signaturesRequired` is at least the protocol `min_signers`;
-- the signers are inside the derived selection set and the aggregate signature verifies;
+- the registry version is active at cluster time (the current one, or superseded less than `max_settlement_delay_seconds` ago) and its grace had not ended by the round's `timestamp / 1000`;
+- `timestamp / 1000` is no older than `max_settlement_delay_seconds` and no more than 60 seconds ahead of the cluster clock;
+- `signaturesRequired` is at least the protocol `min_signers`, and the bitmap has at least that many set bits;
+- every set bit names a live slot of that registry version, and at most one is a provider bit;
+- the node bits number at most the node quorum plus the version's redundancy buffer (the node quorum is `signaturesRequired`, or one less when a provider signed);
+- the aggregate signature verifies;
 - for an existing feed: the same quorum, a strictly newer `timestamp`, and a registry version no older than the stored one;
 - with `raw_value`: at most 256 bytes and hashing to the signed value.
 
-Accounts are the submitter (payer), the `Registry` PDA for the payload's version, the `Feed`, `ProtocolConfig` and the system program, then one signer `Node` account per set bit of `signersBitmap` in ascending bit order. A legacy transaction fits up to 19 signers; larger sets need a v0 transaction with an address lookup table. To submit several attestations of one feed in one transaction, use [`submitAttestations`](/sdk/reference#batch-submit).
+The program does not check committee selection. A node that signs a round it was not selected for can be slashed for `UnsolicitedSigning`; see [Deposits and punishments](/protocol/solana-program#deposits-and-punishments).
+
+Accounts are the submitter (payer), the `Registry` PDA for the payload's version, the `Feed`, `ProtocolConfig` and the system program. There are no signer accounts: passing any remaining accounts fails with `UnexpectedSignerAccounts`. The transaction stays the same size whatever the signer count and always fits a legacy transaction. Compute is about 45K plus 8.6K units per signer, and the SDK sets the limit for you. To submit several attestations of one feed in one transaction, use [`submitAttestations`](/sdk/reference#batch-submit).
 
 ## Verify directly with molpha-verifier
 
-The [`molpha-verifier`](https://crates.io/crates/molpha-verifier) crate is the same verification code the program uses, without the program around it.
+The [`molpha-verifier`](https://crates.io/crates/molpha-verifier) crate is the verification code the program uses, without the program around it.
 
 ```toml
 [dependencies]
-molpha-verifier = "0.3.0"
-# features: "borsh", "anchor" (Attestation as an instruction argument), "solana" (account readers)
+molpha-verifier = { version = "0.4.0", features = ["anchor"] }
+# features: "borsh", "solana" (reads the Registry account), "anchor" ("solana" plus Anchor types and errors)
 ```
 
 | Function | Use it when |
 | --- | --- |
-| `verify` | You already resolved the signers' `(x, y)` keys, in ascending bitmap order |
-| `verify_attestation_resolved` | You have a `RegistryView` and one `NodeEntry` per signer |
-| `solana::verify_attestation` | You have the `Registry` and signer `Node` accounts as `AccountInfo` (feature `solana`) |
+| `verify(&attestation, &registry_view, coalition_key)` | You hold the registry version as a `RegistryView` (plain data, no accounts) |
+| `verify_provenance(&attestation, &registry_view, coalition_key, &provider_account)` | As `verify`, and the named provider must have signed |
+| `solana::verify_attestation(&attestation, &registry_account, coalition_key)` | You have the `Registry` account as `AccountInfo` (feature `solana`) |
+| `solana::verify_provenance(&attestation, &registry_account, coalition_key, provider_id)` | As `solana::verify_attestation`, and provider `provider_id` must have signed |
 | `verify_aggregate_over_hash` | You verify an aggregate signature over an arbitrary message hash |
 
-Each has a `*_with_coalition_key` variant that takes the precomputed sum of the signer keys; `coalition_key(&signers)` computes it.
+`coalition_key` is an `Option<&CoalitionKey>`. With `None` the crate computes the sum itself; with `Some`, it checks the one you pass. `coalition_key(&signers)` computes it off-chain from the signers' `(x, y)` keys.
+
+The `solana` functions check that the `Registry` account is owned by the Molpha program and has the right discriminator and shape, that its version matches the payload, and that the version's grace had not ended by the round's `timestamp / 1000`. They do not check that the account is the PDA for that version, so constrain it yourself:
 
 ```rust
-use molpha_verifier::{verify_attestation_resolved, Attestation, NodeEntry, RegistryView};
+use anchor_lang::prelude::*;
+use molpha_verifier::{solana::verify_attestation, Attestation, CoalitionKey};
 
-verify_attestation_resolved(&attestation, &registry_view, &node_entries)?;
+pub const MOLPHA_PROGRAM_ID: Pubkey = pubkey!("MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB");
+
+#[derive(Accounts)]
+#[instruction(attestation: Attestation)]
+pub struct Consume<'info> {
+    /// CHECK: the Molpha Registry PDA of the attestation's version; molpha-verifier checks owner and layout.
+    #[account(
+        seeds = [b"molpha_registry", attestation.payload.registry_version.to_le_bytes().as_ref()],
+        bump,
+        seeds::program = MOLPHA_PROGRAM_ID,
+    )]
+    pub molpha_registry: AccountInfo<'info>,
+}
+
+pub fn consume(ctx: Context<Consume>, attestation: Attestation, coalition_key: CoalitionKey) -> Result<()> {
+    verify_attestation(&attestation, &ctx.accounts.molpha_registry, Some(&coalition_key))?;
+    // Then your policy: source, minimum quorum, freshness, replay.
+    Ok(())
+}
 ```
 
-What the crate leaves to you:
+### Require a provider
 
-- **Quorum.** It does not reject `signaturesRequired = 0`. Enforce your own minimum.
-- **Time.** It takes no clock: no freshness, registry activation or grace-period checks.
+`verify` accepts any registered provider's bit on any source, because the attestation does not say which provider the source names. When your source depends on one provider, check it by ID:
+
+```rust
+use molpha_verifier::solana::verify_provenance;
+
+verify_provenance(&attestation, &ctx.accounts.molpha_registry, Some(&coalition_key), PROVIDER_ID)?;
+```
+
+It runs the full verification first, then requires a set provider bit whose registry record is the provider PDA `["molpha_provider", u32le(PROVIDER_ID)]`. A committee-only attestation, or one co-signed by another provider, fails with `ProviderAbsent`. No provider is registered on the current deployment.
+
+### What the crate leaves to you
+
+- **Quorum floor.** It rejects `signaturesRequired = 0` but applies no protocol minimum. Enforce your own.
+- **Time.** `verify` and `verify_provenance` take no clock. The `solana` functions check only that the registry version was not retired by the round's time. Freshness is yours.
 - **Replay.** It keeps no state.
-- **Accounts.** With default features it reads no accounts: you owner-check and deserialize them and order the node entries. With feature `solana`, `solana::verify_attestation` checks the owner, discriminator and length of the `Registry` and `Node` accounts and binds each signer to its registry position; you still check that the registry account is the PDA for the payload's version.
+- **Accounts.** It does not check that the `Registry` account is the PDA for the payload's version.
 
 ## Errors
 
@@ -132,20 +173,20 @@ Common errors from `submit_attestation`:
 | Error | Code | Meaning |
 | --- | --- | --- |
 | `ConstraintSeeds` | 2006 | An account (for example the `Registry` for the wrong version) is not the expected PDA |
+| `InvalidRegistryVersion` | 6010 | The registry account does not match the payload's version |
+| `RegistryNotActive` | 6011 | The registry version is not active at cluster time, or its grace ended before the round's time |
+| `InvalidSignature` | 6017 | Malformed signature component |
+| `InvalidSignersBitmap` | 6019 | Empty bitmap, more than one provider bit, or a set bit that names no live slot |
+| `InsufficientSigners` | 6026 | Fewer set bits than `signaturesRequired` |
+| `SignaturesBelowMinSigners` | 6027 | Quorum is below the protocol `min_signers` |
+| `InvalidAggregateSignature` | 6029 | Schnorr verification failed |
 | `FeedNotNewer` | 6030 | `timestamp` is not newer than the stored one |
 | `SignaturesRequiredMismatch` | 6031 | Quorum differs from the feed's quorum |
-| `RegistryVersionMismatch` | 6056 | Registry version is older than the feed's |
-| `RegistryNotActive` | 6011 | Registry version is not active at cluster time |
-| `InvalidRegistryVersion` | 6010 | The verifier found a registry version or account mismatch |
-| `AttestationTooStale` | 6059 | `timestamp` is older than the settlement window |
-| `AttestationInFuture` | 6060 | `timestamp` is too far ahead of the cluster clock |
-| `SignaturesBelowMinSigners` | 6027 | Quorum is below the protocol `min_signers` |
 | `QuorumBelowThreshold` | 6034 | Fewer signers than the quorum |
-| `CreditedExceedsSelection` | 6043 | More signers than the selection allows |
-| `MissingSignerAccount` | 6032 | A signer `Node` account is missing or can't be read |
-| `InvalidNodeAccount` | 6004 | A signer `Node` account doesn't match its registry position |
-| `UnexpectedSignerAccounts` | 6076 | More remaining accounts than signers |
-| `SignersNotSubsetOfSelection` | 6028 | A signer is outside the selection set |
-| `InvalidCoalitionKey` | 6077 | `coalition_key` is not the sum of the signer keys |
-| `InvalidAggregateSignature` | 6029 | Schnorr verification failed |
+| `CreditedExceedsSelection` | 6043 | More node signers than the node quorum plus the redundancy buffer |
 | `InvalidRawValue` | 6044 | `raw_value` is over 256 bytes or doesn't hash to the signed value |
+| `RegistryVersionMismatch` | 6056 | Registry version is older than the feed's |
+| `AttestationTooStale` | 6059 | `timestamp` is older than the settlement window |
+| `AttestationInFuture` | 6060 | `timestamp` is more than 60 seconds ahead of the cluster clock |
+| `UnexpectedSignerAccounts` | 6076 | Remaining accounts were passed; signer keys come from the registry |
+| `InvalidCoalitionKey` | 6077 | `coalition_key` is not the sum of the signer keys |

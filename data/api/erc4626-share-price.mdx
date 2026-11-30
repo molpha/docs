@@ -1,5 +1,21 @@
 ---
 title: "Vault share price"
 sidebarTitle: "Vault share price"
-openapi: "data-openapi.json GET /v1/{chain}/vaults/{vault}/share-price"
+openapi: "data-openapi.json GET /v1/data/erc4626/sharePrice"
 ---
+
+Template `erc4626.sharePrice@1` · Yield · ERC-4626 share price · reads EVM, Starknet
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/erc4626/sharePrice` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/erc4626/sharePrice/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/erc4626/sharePrice/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/erc4626/sharePrice/source?chain=ethereum&vault=0xa3931d71877c0e7a3148cb7eb4463524fec27fbd"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/erc4626/sharePrice?chain=ethereum&vault=0xa3931d71877c0e7a3148cb7eb4463524fec27fbd"
+```

@@ -3,3 +3,21 @@ title: "Execute an x402 pay-per-request round"
 sidebarTitle: x402 execute
 openapi: "gateway-openapi.yaml POST /v1/x402/execute"
 ---
+
+Runs a round paid by one x402 v2 `exact` USDC payment on Solana, for a caller without a subscription. The payment goes to the protocol treasury, never to the gateway. The price formula, the memo and the failure rules are in [x402 pay-per-request](/access-models/x402).
+
+The body uses snake case for the quorum and the registry version: `signatures_required`, `registry_version`, `source`.
+
+1. Send the request without `PAYMENT-SIGNATURE`. The gateway validates it and answers `402` with a base64 `PAYMENT-REQUIRED` header and the same x402 v2 object in the body.
+2. Sign a payment that matches the `accepts` entry exactly, including its `extra.feePayer` and `extra.memo`.
+3. Send the same body again with `PAYMENT-SIGNATURE: <base64 payment payload>`.
+4. The gateway verifies the payment, stamps and dispatches the round, settles the payment and returns `200` with the attestation and a base64 `PAYMENT-RESPONSE` receipt.
+
+- **The payment is the authorization.** No RequestAuth and no session; the payer comes from the verified payment, never from the body.
+- **One payment, one round.** A payment that was already used for a round is `409`.
+- **Same tick.** A second request from the same payer for the same source and quorum in one 100 ms tick is `409`, with nothing reserved, and the payment stays usable. Retry one tick later.
+- **Failed round.** Once the round has been sent to the nodes, a failure voids it: the payment is not settled, and the gateway will not accept it again. Sign a new payment to retry.
+- **Settlement not confirmed.** A `503` that names a settlement reason (for example `settlement_pending`) means the payment may still land. Check your USDC account before paying again.
+- **Capacity.** At capacity the gateway answers `503` with `Retry-After` before reading the body, so nothing is verified or reserved.
+
+Tolerance mode (`source.aggregation`), paywalled sources (`x402Source`, `sourcePayments`) and integrated providers work as on [`POST /v1/round/execute`](/gateways/api/round-execute). When the gateway's call budget for a provider is spent the answer is `503`, the payment is not settled, and the same payment can be sent again.

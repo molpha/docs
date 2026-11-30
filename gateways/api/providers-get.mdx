@@ -3,3 +3,14 @@ title: "Get an integrated provider"
 sidebarTitle: Provider
 openapi: "gateway-openapi.yaml GET /v1/providers/{providerId}"
 ---
+
+Returns one provider: its documentation and terms links, the aggregation its feeds require, the provider routes the gateway acts on (`operations`) and its access flows. Each flow has its own host and a list of ready-made feeds. Returns `404` for an unknown or disabled provider.
+
+Send a feed's `source` unchanged to an execute route. It carries no credential, and any change to it changes the `sourceId`.
+
+| `kind` | Access to the provider | What the caller sends |
+| --- | --- | --- |
+| `api_key` | The gateway holds the key (`credential.mode` is `sponsored`); the caller supplies none | The feed's `source`, with no key and no headers |
+| `x402` | The caller pays the provider directly, one authorization per eligible node | The feed's `source`, then `sourcePayments` after the `402` quote |
+
+The provider's own prices are in its x402 `catalogUrl` and in its own `402` response. Molpha never receives the provider's payment.

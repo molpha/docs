@@ -1,5 +1,21 @@
 ---
-title: "Morpho Blue market totals"
-sidebarTitle: "Morpho Blue market totals"
-openapi: "data-openapi.json GET /v1/{chain}/lending/morpho/markets/{id}"
+title: "Morpho Blue market totals and rates"
+sidebarTitle: "Morpho Blue market totals and rates"
+openapi: "data-openapi.json GET /v1/data/lending/morpho/market"
 ---
+
+Template `lending.morpho.market@1` · Lending · totals and utilization · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lending/morpho/market` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lending/morpho/market/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lending/morpho/market/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lending/morpho/market/source?chain=ethereum&id=0xb323495f7e4148be5643a4ea4a8221eef163e4bccfdedc2a6f4696baacbc86cc"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lending/morpho/market?chain=ethereum&id=0xb323495f7e4148be5643a4ea4a8221eef163e4bccfdedc2a6f4696baacbc86cc"
+```

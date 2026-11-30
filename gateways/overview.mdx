@@ -4,7 +4,7 @@ sidebarTitle: "Overview"
 description: "The HTTP API that admits round requests, takes payment, dispatches rounds to nodes and returns attestations."
 ---
 
-The gateway is Molpha's HTTP entry point. It authenticates the caller, checks the subscription or the x402 payment, stamps the round's timestamp, dispatches the round to the selected nodes and returns the signed attestation. Gateways are operated by Molpha and registered on-chain by the protocol authority.
+The gateway is Molpha's HTTP entry point. It authenticates the caller, checks the subscription or the x402 payment, stamps the round's timestamp, dispatches the round to the selected nodes and returns the signed attestation. Gateways are operated by Molpha and registered on chain by the protocol authority.
 
 Most integrations use the gateway through the [SDK](/sdk/gateway-api) or [MCP](/mcp/overview). Use the HTTP API directly when you work in another language or need full control.
 
@@ -12,7 +12,18 @@ Most integrations use the gateway through the [SDK](/sdk/gateway-api) or [MCP](/
 
 | Network | URL |
 | --- | --- |
-| Devnet | `https://gateway.molpha.io` |
+| Solana devnet | `https://gateway.molpha.io` |
+
+[`GET /v1/info`](/gateways/api/info) returns the gateway's identity. On devnet:
+
+| Field | Value |
+| --- | --- |
+| `programId` | `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` |
+| `gatewayAuthority` | `7FfnjZNWMm6EDcDsQQwaPokaC2zLcgzTVG19fqCzqZjA` |
+| `gatewayPda` | `DxqACKyK2jNkXZeDqf1mqZDyhz3cVs7oQY6FaPEL4Ebd` |
+| `network` | `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` (Solana devnet, CAIP-2) |
+
+Read these values from `/v1/info` rather than hardcoding them: RequestAuth and the x402 memo both bind the program ID and the Gateway PDA.
 
 ## Endpoints
 
@@ -21,64 +32,90 @@ Most integrations use the gateway through the [SDK](/sdk/gateway-api) or [MCP](/
 | `POST` | [`/v1/round/execute`](/gateways/api/round-execute) | Run a round paid by a subscription | RequestAuth or session token |
 | `POST` | [`/v1/x402/execute`](/gateways/api/x402-execute) | Run a round paid per request | x402 payment |
 | `GET` | [`/v1/x402/status`](/gateways/api/x402-status) | x402 payee and price quote | None |
+| `GET` | [`/v1/session/challenge`](/gateways/api/session-challenge) | Sign-in message to sign | None |
+| `POST` | [`/v1/session`](/gateways/api/session-create) | Sign in: exchange a signed message for a token | Signed message |
+| `GET` | [`/v1/session`](/gateways/api/session-status) | Who the token is, the subscription and this term's usage | Session token |
+| `DELETE` | [`/v1/session`](/gateways/api/session-delete) | Sign out | Session token |
+| `POST` | [`/v1/source/preview`](/gateways/api/source-preview) | Fetch and evaluate a source without signing | None |
+| `POST` | [`/v1/source/simulate`](/gateways/api/source-simulate) | Evaluate a source over inputs you supply | None |
 | `GET` | [`/v1/info`](/gateways/api/info) | Gateway identity, program ID and auth settings | None |
 | `GET` | [`/v1/nodes`](/gateways/api/nodes) | The current on-chain node set | None |
-| `GET` | [`/v1/providers`](/gateways/api/providers-list), [`/v1/providers/{providerId}`](/gateways/api/providers-get) | Integrated data providers and their feeds | None |
-| `GET` | [`/v1/session/challenge`](/gateways/api/session-challenge) | Sign-in message to sign | None |
-| `POST`, `DELETE` | [`/v1/session`](/gateways/api/session-create) | Sign in / [sign out](/gateways/api/session-delete) | Signed message / token |
+| `GET` | [`/v1/providers`](/gateways/api/providers-list), [`/v1/providers/{providerId}`](/gateways/api/providers-get), [`/v1/providers/{providerId}/source`](/gateways/api/providers-source) | Integrated data providers, their feeds and sources | None |
 | `GET` | [`/health`](/gateways/api/health) | Liveness | None |
+
+The same gateway also serves the Molpha Data routes under `/v1/data`. They have their own reference: see [Molpha Data](/data/overview).
+
+Every round, signed or failed, is also reported to the public [round archive](/gateways/archive), where you can look a round up by its `roundId`.
 
 ## Requests
 
 A round request names a source by its `source` document, a quorum (`signaturesRequired`) and the current `registryVersion`. You never send a timestamp, and a `sourceId` is optional (a cross-check):
 
 - The gateway, SDK and nodes each derive the `sourceId` from the `source`; the gateway answers `400` if a `sourceId` you send differs from its own. See [Source ID](/concepts/feeds#source-id).
-- The gateway stamps the round on a 100 ms grid after admitting it. See [Round timing](/concepts/attestations#round-timing).
-- `registryVersion` must equal the current on-chain version; a stale one gets `400`.
+- `registryVersion` must equal the current on-chain version; a stale one gets `400`. `signaturesRequired` must be at least the protocol minimum (3 on devnet) and at most the current node count (5 on devnet).
 - A source that reads a chain is accepted only for a chain this gateway has enabled and only with a `finality` and `lagMs` inside that chain's bounds; anything else gets `400` naming the field. See [Chain data sources](/concepts/chains).
+- `requireProvider` asks for a round that the source's data provider also signs. No provider signer is registered on the devnet deployment yet, so such a request is `400` there.
+
+## Round timing
+
+The gateway stamps each round after admitting it (after verifying the payment, on the x402 route). The timestamp is unix **milliseconds** on a fixed 100 ms grid, `floor(nowMs / 100) * 100` from the gateway's clock, and is returned in `data.attestation.payload.timestamp`. The 100 ms tick is a protocol constant: it is not configuration and `/v1/info` does not report it. See [Round timing](/concepts/attestations#round-timing).
+
+- **One round per feed per tick.** A feed is a source, a quorum and a registry version. Requests for one feed inside one tick share one round ID: the nodes run the round once and every caller gets the result. Each caller still spends its own quota unit or payment.
+- **One request per consumer per tick.** A second request by the same consumer (or x402 payer) for the same source and quorum in the same tick is `409`, with nothing reserved or spent. Retry one full tick later (100 ms plus a small jitter). Do not compute tick boundaries from your own clock.
+- **No idempotency key.** A retried request is a new round and spends another quota unit or needs another payment.
 
 ## Authentication
 
 ### RequestAuth
 
-`POST /v1/round/execute` carries `subscriptionOwner`, `consumerAuthority` (the owner itself or one of its delegates), `authTimestamp` and `authSig`, an Ed25519 signature over:
+`POST /v1/round/execute` carries `subscriptionOwner`, `consumerAuthority` (the owner itself or one of its delegates), `authTimestamp` and `authSig`, an Ed25519 signature by `consumerAuthority` over:
 
 ```text
 keccak256("MOLPHA_REQAUTH_V1" || programId || gatewayPda || sourceId || u8(signaturesRequired) || u64_le(authTimestamp))
 ```
 
-`authTimestamp` is unix **seconds**, and the gateway rejects it with `401` when it is further from its clock than `requestAuthWindowSeconds` (see `/v1/info`; 60 on devnet). Sign a fresh one for every request. RequestAuth only authorizes use of the subscription: it is not part of the round, the signed message or any payment.
+`authTimestamp` is unix **seconds**. The gateway rejects it with `401` when it is further from its clock than `requestAuthWindowSeconds` (see `/v1/info`; 60 on devnet). Sign a fresh one for every attempt, including a retry after `409`. RequestAuth is checked before any chain read, so a request that cannot authenticate costs nothing. It only authorizes use of the subscription: it is not part of the round ID, the signed message or any payment.
 
 ### Sign-in sessions
 
-Instead of RequestAuth, a caller can sign in once and send `Authorization: Bearer <token>`. Sessions are available when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`.
+Instead of RequestAuth, a caller can sign in once with its wallet (Sign-In-With-X in its Solana form, SIWS) and send `Authorization: Bearer <token>`. Sessions are available when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`; otherwise the `/v1/session` routes answer `404`.
 
-1. `GET /v1/session/challenge?address=<wallet>[&owner=<owner>]` returns the Sign-In-With-X message (`data.message`) and its terms (`data.info`).
-2. Sign the message's UTF-8 bytes with the wallet (Ed25519).
+1. `GET /v1/session/challenge?address=<wallet>[&owner=<owner>]` returns the message to sign (`data.message`) and its terms (`data.info`). A delegate must name its `owner`.
+2. Sign the message's UTF-8 bytes with the wallet (Ed25519). It is a message, not a transaction.
 3. `POST /v1/session` with a `SIGN-IN-WITH-X` header: base64 JSON of the `info` fields plus `address`, `chainId`, `type: "ed25519"`, `signatureScheme: "siws"` and the base58 `signature`. It answers `201` with `data.token` and `data.expiresAt`.
-4. Send `Authorization: Bearer <token>` on `POST /v1/round/execute`, with no `authSig` or `authTimestamp`.
-5. `DELETE /v1/session` signs out.
+4. Send `Authorization: Bearer <token>` on `POST /v1/round/execute`, with no `authSig` or `authTimestamp`. Sending both is `400`.
+5. `GET /v1/session` shows the subscription and this term's usage. `DELETE /v1/session` signs out.
 
-A token is valid only at the gateway that issued it, for 30 minutes by default and never past the subscription term. It identifies the caller only: the subscription and delegate are checked against chain state (cached for a few seconds) on every round. The [hosted MCP server](/mcp/hosted#sign-in-with-your-wallet-siwx) wraps this flow.
+A token is valid only at the gateway that issued it. On devnet it lasts 30 minutes by default (`sessionTtlSeconds`), at most 60 minutes on request (`sessionMaxTtlSeconds`), and never past the subscription term; a challenge must be exchanged within 5 minutes (`sessionChallengeTtlSeconds`). A token identifies the caller only: the subscription and delegate are read from chain (through a cache of a few seconds) on every round, exactly as with RequestAuth. The [hosted MCP server](/mcp/hosted#sign-in-with-your-wallet-siwx) and the web app at `https://app.molpha.io` use this flow.
 
 ### x402
 
-`POST /v1/x402/execute` takes no RequestAuth: the payment is the authorization. See [x402 pay-per-request](/access-models/x402).
+`POST /v1/x402/execute` takes no RequestAuth and no session: the payment is the authorization. See [x402 pay-per-request](/access-models/x402).
 
 ## Admission
 
-- **Subscription rounds** need an active subscription, a quorum within the plan's `max_signers`, and remaining quota. Quota is counted per 30-day term across the owner and its delegates, and a delegate's rounds also count against its own `max_data_requests`. A round that fails before completing gives its unit back.
-- **x402 rounds** need a verified payment of the quoted price to the protocol treasury.
-- The Solana program does not settle rounds individually; the gateway enforces payment and quota at admission.
+- **Capacity.** The gateway runs at most `maxInflightRounds` rounds at once (see `/v1/info`; 200 on devnet), with a short queue for bursts. Beyond that it answers `503` with `Retry-After` before reading the request, so nothing is reserved or spent. A client that drives many feeds should keep its own concurrency near this number.
+- **Per-consumer rate.** The gateway can cap the request rate of each authenticated consumer key on `POST /v1/round/execute`; over it, the answer is `429` with `Retry-After`. It is checked after RequestAuth, so nobody can spend another key's allowance.
+- **Subscription rounds** need an active subscription, a quorum within the subscription's `max_signers`, and remaining quota. Quota is counted per 30-day term across the owner and its delegates, and a delegate's rounds also count against its own `max_data_requests`. A round that fails after it is reserved gives its unit back. See [Subscriptions](/access-models/subscriptions).
+- **x402 rounds** need a verified payment of the quoted price to the protocol treasury. See [x402 pay-per-request](/access-models/x402).
+
+The Solana program does not settle rounds one by one and checks neither quota nor payment: the gateway enforces both at admission.
 
 ## Response
 
-Both execute endpoints return `200` with `data.attestation`:
+Both execute routes return `200` with `data.attestation`:
 
 - `payload`: `value`, `sourceId`, `registryVersion`, `signaturesRequired`, `timestamp` (unix ms)
 - `signature`: `signature`, `commitment`, `signersBitmap`
 
-plus a decimal `value`, `fresh`, and, in tolerance mode, `aggregation`. The x402 endpoint also returns a `PAYMENT-RESPONSE` header. Field meanings are in [Rounds and attestations](/concepts/attestations).
+and beside it:
+
+- `roundId`: the round's ID, shared by every request for the feed in that tick. Look it up in the [round archive](/gateways/archive).
+- `value`: the decimal rendering of `payload.value` (not signed).
+- `valuePreimage`: for a source with a `keccak256` output, the bytes that were hashed. The response is their only copy.
+- `outcome` and `reason`: for a source with a [policy](/concepts/policies), `conclusive`, or `fallback` with the INCONCLUSIVE reason code. The label is not signed; what you can rely on is the signed value compared with the source's declared fallback.
+
+The x402 route also returns a `PAYMENT-RESPONSE` header. Field meanings are in [Rounds and attestations](/concepts/attestations).
 
 <Warning>
 A gateway response is not proof of anything on its own. Verify the attestation before you act on it: see the [consumer checklist](/verifiers/overview#consumer-checklist).
@@ -86,15 +123,18 @@ A gateway response is not proof of anything on its own. Verify the attestation b
 
 ## Status codes
 
+Errors are JSON, `{"error": "<message>"}`, except `402`, whose body is the x402 payment-required object.
+
 | Status | Meaning | What to do |
 | --- | --- | --- |
-| `400` | Invalid request, stale `registryVersion` or quorum out of range | Fix the request |
-| `401` | RequestAuth or session token invalid or expired | Sign again |
-| `402` | Payment required or rejected (x402), or the source itself is paywalled | Pay as instructed in `PAYMENT-REQUIRED` |
-| `403` | No active subscription, quota exhausted, or no delegate access | Check the subscription |
-| `404` | Session routes when sessions are disabled | Use RequestAuth |
-| `409` | You already have a round for this source and quorum in this 100 ms tick | Retry after one tick (100 ms plus jitter) |
+| `400` | Invalid request or source, stale `registryVersion`, quorum out of range, `sourceId` mismatch, RequestAuth and a session token together, or `requireProvider` for a provider that does not sign | Fix the request |
+| `401` | RequestAuth invalid or outside the time window, or session token unknown, expired or revoked | Sign again |
+| `402` | x402 route: payment missing or rejected (see `PAYMENT-REQUIRED`). Either route: the source itself is paywalled (`extensions.upstream`) | Pay as the quote says |
+| `403` | Subscription inactive, quota exhausted, quorum above the subscription's `max_signers`, or the key is not a delegate of the owner | Check the subscription |
+| `404` | Session routes on a gateway without sessions, or an unknown provider | Use RequestAuth, or check the ID |
+| `409` | You already have a round for this source and quorum in this 100 ms tick; a provider round and a committee round for one feed in the same tick; or (x402) the payment was already used | Retry one tick later (100 ms plus jitter); for a used payment, sign a new one |
 | `429` | Over the per-consumer rate limit | Wait for `Retry-After` |
-| `503` | Gateway at capacity, too few nodes accepted, or round timeout | Wait for `Retry-After` if present, then retry |
+| `503` | Gateway at capacity; too few nodes accepted the round (busy); the provider signer is down or refused; the gateway's sponsored provider access is out of calls; a transient chain-read or storage failure. These carry `Retry-After` when waiting helps | Wait for `Retry-After`, then retry |
+| `503` | Round timeout or a node failure, without `Retry-After`; on the x402 route also an unconfirmed settlement | Retry as a new round; on x402, check the payment before paying again |
 
-`409`, `429` and capacity `503`s are returned before anything is reserved or spent. Any other retry is a new round that spends quota or a payment again.
+`409`, `429` and the capacity `503` are answered before anything is reserved or spent. Any other retry is a new round that spends quota or a payment again.

@@ -1,79 +1,57 @@
 ---
 title: "Cryptography"
-description: "Plain-sum Schnorr aggregation over secp256k1, proof of possession, deterministic node selection and the domain separators."
+description: "Plain-sum Schnorr aggregation over secp256k1, proof of possession, committee selection and the domain separators."
 ---
 
-This is the reference for Molpha's signing math: how the eligible signer set is derived, how signatures aggregate, and the exact pipeline every verifier runs. The [Solana](/verifiers/solana), [EVM](/verifiers/evm) and [Starknet](/verifiers/starknet) verifiers and the `molpha-verifier` crate all implement it identically.
+This is the reference for Molpha's signing math: the exact pipeline every verifier runs, how signatures aggregate, and how the off-chain committee for a round is drawn. The [Solana](/verifiers/solana), [EVM](/verifiers/evm) and [Starknet](/verifiers/starknet) verifiers and the `molpha-verifier` crate all implement the same pipeline.
 
 ## The verification pipeline
 
 ```text
-selectionSeed   = keccak256(SELECTION_SEED_PREFIX ‖ sourceId ‖ u32(registryVersion) ‖ u64(timestamp / 1000))
-selectionBitmap = deriveWithoutReplacement(selectionSeed, nodeCount, groupSize)
-message         = keccak256(MESSAGE_PREFIX ‖ value ‖ sourceId ‖ u32(registryVersion) ‖
-                            u8(signaturesRequired) ‖ u64(timestamp) ‖ signersBitmap)
-X_coalition     = Σ Xᵢ   for each signer i in signersBitmap        (plain EC sum)
-challenge e     = keccak256(Pₓ ‖ Pₚ ‖ message ‖ commitment) mod Q
-accept iff        popcount(signersBitmap) >= signaturesRequired
-              and signersBitmap ⊆ selectionBitmap
-              and ethAddress(s·G − e·X_coalition) == commitment
+message     = keccak256(MESSAGE_PREFIX ‖ value ‖ sourceId ‖ u32(registryVersion) ‖
+                        u8(signaturesRequired) ‖ u64(timestamp) ‖ signersBitmap)
+X_coalition = Σ Xᵢ   for each set bit i of signersBitmap      (plain EC sum)
+challenge e = keccak256(Pₓ ‖ Pₚ ‖ message ‖ commitment) mod Q
+accept iff    signaturesRequired > 0
+          and popcount(signersBitmap) >= signaturesRequired
+          and every set bit names a live slot of registryVersion
+          and at most one set bit is a provider bit            (Solana; EVM and Starknet have no provider slots)
+          and ethAddress(s·G − e·X_coalition) == commitment
 ```
 
 | Symbol | Meaning |
 | --- | --- |
-| `SELECTION_SEED_PREFIX`, `MESSAGE_PREFIX` | 32-byte hashes of ASCII labels (see [Domain separators](#domain-separators)), not the labels themselves |
-| `u32`, `u64` | Big-endian integers. The seed preimage is 76 bytes, the message preimage 141 bytes |
-| `timestamp` | Unix milliseconds, stamped by the gateway. See [round timing](/concepts/attestations#round-timing) |
-| `X_coalition` | Plain elliptic-curve sum of the public keys of every node in `signersBitmap` |
+| `MESSAGE_PREFIX` | `keccak256("MOLPHA_MESSAGE_V1")`, a 32-byte hash (see [Domain separators](#domain-separators)) |
+| `u32`, `u64` | Big-endian integers. The message preimage is 141 bytes: 32 + 32 + 32 + 4 + 1 + 8 + 32 |
+| `timestamp` | Unix milliseconds on the 100 ms round grid, stamped by the gateway. See [round timing](/concepts/attestations#round-timing) |
+| `signersBitmap` | 32 bytes, big-endian. Bit `i` is slot `i` of the registry version |
+| `X_coalition` | Plain elliptic-curve sum of the registered public keys of every set bit |
 | `Pₓ`, `Pₚ` | x-coordinate (32 bytes) and y-parity (1 byte) of `X_coalition` |
-| `s` | Aggregate Schnorr scalar |
+| `s` | Aggregate Schnorr scalar, nonzero and below `Q` |
 | `commitment` | Ethereum-style address (low 160 bits of the hash) of the aggregate nonce point `R` |
 | `G`, `Q` | secp256k1 generator and group order |
 
-The message has no `chainId`, so one signature is valid on every chain. Payload fields and encoding are described in [Attestations](/concepts/attestations).
+Each verifier also checks that the registry version exists and was still accepted at the round's time; see [Registry versions](/concepts/registry-versions#version-lifetime). The message has no `chainId`, so one signature is valid on every chain. Payload fields and encoding are described in [Attestations](/concepts/attestations).
 
-## Node selection
-
-Each round, a pseudo-random subset of the registry version's nodes (the selection set) is eligible to sign. It is derived only from values in the payload and the registry snapshot, so every verifier reproduces it independently.
-
-```text
-selectionSeed = keccak256(SELECTION_SEED_PREFIX ‖ sourceId ‖ u32(registryVersion) ‖ u64(timestamp / 1000))
-groupSize     = min(signaturesRequired + redundancyBuffer, nodeCount)
-```
-
-- `nodeCount` and `redundancyBuffer` are those of the payload's `registryVersion`. Changing the buffer publishes a new registry version, so selection for an existing version never changes.
-- The buffer widens the eligible set so a round can reach its quorum when some selected nodes are offline.
-- Selection reads only whole seconds. All rounds of one source and registry version within the same second share one selection set.
-- The caller does not choose the timestamp; the gateway stamps it. See [Security model](/protocol/security-model#selection-influence) for what that does and does not protect.
-
-### Derivation algorithm
-
-`deriveWithoutReplacement(selectionSeed, nodeCount, groupSize)` samples without replacement:
-
-1. PRF: `keccak256(seed ‖ SELECTION_DOMAIN ‖ counter)`. Each 256-bit digest yields eight big-endian `uint32` limbs.
-2. Bias rejection: a limb is rejected when `limb ≥ floor((2³² − 1) / nodeCount) · nodeCount`. An accepted limb maps to `limb % nodeCount`, skipping positions already chosen.
-3. Complement path: when `groupSize > nodeCount / 2`, the algorithm samples the `nodeCount − groupSize` excluded nodes and complements the mask.
-
-The complement path is why `verify` cost on Starknet is not strictly linear in signer count.
-
-### Bitmaps
-
-| Bitmap | Meaning |
-| --- | --- |
-| `selectionBitmap` | Derived: the nodes eligible to sign this round |
-| `signersBitmap` | In the payload and the signed message: the nodes that actually signed |
-
-Bit `i` is the node at 0-based index `i` of the registry version. A registry holds at most 256 nodes, one 256-bit word.
+The verifiers do not check committee selection: any `signaturesRequired` live slots verify. The Solana program adds one bound, that node signers number at most the node quorum plus the redundancy buffer. Selection is enforced economically instead: signing a round you were not selected for is slashable (`UnsolicitedSigning`).
 
 ## Plain-sum aggregation
 
-Molpha aggregates Schnorr signatures over secp256k1 by plain summation, with mandatory proof of possession at registration. It is not MuSig2: there are no delinearization coefficients and no precomputed aggregate key. The verification key for a round is the sum of the actual signers' public keys, recomputed by the verifier from the registry snapshot.
+Molpha aggregates Schnorr signatures over secp256k1 by plain summation, with mandatory proof of possession at registration. It is not MuSig2: there are no delinearization coefficients and no precomputed aggregate key. The verification key for a round is the sum of the actual signers' public keys, which the verifier reads from the registry snapshot.
 
 The signer set cannot be forged:
 
 - `signersBitmap` is inside the signed message, so the signature commits to exactly which keys took part.
 - A valid aggregate over keys that did not all contribute would require breaking the discrete logarithm, given that every key has a proof of possession.
-- Signers must fall inside the selection set, so registered nodes cannot sign rounds they were not selected for.
+- Every set bit must name a registered key of the snapshot the payload names.
+
+On Solana, `submit_attestation` and `submit_ticket` also take a `coalition_key`: the affine `X_coalition`, computed off-chain. The program sums the keys itself and checks the supplied point against that sum, which avoids a field inversion. A wrong key fails with `InvalidCoalitionKey`; it is not part of the signed message.
+
+### Provider signers
+
+A data provider's secp256k1 key can co-sign a round. Bits `[0, 64)` of `signersBitmap` are node slots and bits `[64, 256)` are provider slots: provider slot `p` is bit `64 + p`. The provider's key joins `X_coalition` like a node's and counts toward `signaturesRequired`. At most one provider bit may be set, so a provider round is `signaturesRequired − 1` nodes plus the provider. The wire `signaturesRequired` is unchanged.
+
+A verifier cannot tell which provider a source names, so any registered provider's bit counts. `verify_provenance` in the `molpha-verifier` crate additionally requires the named provider's bit. Provider slots exist only in the Solana registry.
 
 ### Proof of possession
 
@@ -83,27 +61,55 @@ Plain-sum aggregation is open to rogue-key attacks unless every key is proven to
 | --- | --- | --- |
 | EVM | `addNode` | `keccak256(POP_DOMAIN ‖ verifierAddress (20 bytes) ‖ compressedPubKey)` |
 | Starknet | `add_node` | Same, with the verifier address as 32 bytes |
-| Solana | `register_node` | `keccak256("MOLPHA_NODE_POP_V1" ‖ program_id ‖ node_id)`, where `node_id = keccak256("MOLPHA_NODE_ID_V1" ‖ owner ‖ compressedPubKey ‖ registration_salt)` |
+| Solana | `register_node` (nodes and providers) | `keccak256("MOLPHA_NODE_POP_V1" ‖ program_id ‖ node_id)`, where `node_id = keccak256("MOLPHA_NODE_ID_V1" ‖ owner ‖ compressedPubKey ‖ registration_salt)` |
 
-The Solana labels are raw ASCII, not hashed. On Solana a signing key can be registered only once (`Secp256k1KeyClaim`). EVM and Starknet reject a zero signature or commitment, off-curve keys and `s >= Q`.
+The Solana labels are raw ASCII, not hashed. On Solana a key is reserved forever by a claim on its x-coordinate (`["molpha_key_x", x]`), so a key, its negation and a rotated-away key can never be registered again. `rotate_node_key` requires a signature by the current key and a proof of possession by the new one. EVM and Starknet reject a zero signature or commitment, off-curve keys and `s >= Q`.
 
 The proof binds one deployment, so nodes produce one proof per chain. Proof of possession is checked only at registration, never in `verify`, so attestation signatures stay chain-agnostic.
+
+## Node selection
+
+For each round the gateway and the nodes draw a committee: the nodes asked to fetch and sign. The draw is deterministic, so every party computes the same committee. It spreads load across the node set. The Solana program uses the same draw to count who was selected and who signed in epoch tickets, and to prove unsolicited signing.
+
+```text
+selectionSeed = keccak256(SELECTION_SEED_PREFIX ‖ sourceId ‖ u32(registryVersion) ‖ u64(timestamp / 1000))
+nodeQuorum    = signaturesRequired, or signaturesRequired − 1 when a provider signs
+groupSize     = min(nodeQuorum + redundancyBuffer, liveNodes)
+```
+
+- `liveNodes` and `redundancyBuffer` are those of the payload's `registryVersion`. The buffer is a Solana registry setting; changing it publishes a new version.
+- The draw runs over the live node slots: rank `r` of the sample maps to the `r`-th live slot. Without holes, ranks are slots. Provider slots are never drawn.
+- The buffer widens the committee so a round can reach its quorum when some selected nodes are offline.
+- Selection reads only whole seconds. All rounds of one source and registry version within the same second share one committee.
+- The caller does not choose the timestamp; the gateway stamps it. See [Security model](/protocol/security-model#selection-influence).
+
+Draws of different sizes are not nested, so code that polices a provider round must draw with the node quorum, not the wire `signaturesRequired`.
+
+### Derivation algorithm
+
+`deriveWithoutReplacement(selectionSeed, liveNodes, groupSize)` samples without replacement:
+
+1. PRF: `keccak256(seed ‖ SELECTION_DOMAIN ‖ counter)`, with `counter` as a 32-byte big-endian word. Each 256-bit digest yields eight big-endian `uint32` draws.
+2. Bias rejection: a draw is rejected when `draw ≥ floor((2³² − 1) / n) · n`. An accepted draw maps to `draw % n`, skipping positions already chosen.
+3. Complement path: when `groupSize > n / 2`, the algorithm samples the `n − groupSize` excluded positions and complements the mask.
+
+The test vectors with holes are in `molpha-verifier/tests/fixtures/selection_holes.vectors`.
 
 ## Domain separators
 
 | Constant | Value | Used for |
 | --- | --- | --- |
 | `MESSAGE_PREFIX` | `keccak256("MOLPHA_MESSAGE_V1")` | The signed message |
-| `SELECTION_SEED_PREFIX` | `keccak256("MOLPHA_SELECTION_V1")` | The selection seed |
-| `SELECTION_DOMAIN` | `keccak256("MOLPHA_SELECTION_DERIVE")` | PRF inside the selection derivation |
+| `SELECTION_SEED_PREFIX` | `keccak256("MOLPHA_SELECTION_V1")` | The committee seed |
+| `SELECTION_DOMAIN` | `keccak256("MOLPHA_SELECTION_DERIVE")` | PRF inside the committee draw |
 | `POP_DOMAIN` | `keccak256("MOLPHA_VERIFIER_V1")` | Proof of possession on EVM and Starknet |
 
-The first three are identical in every implementation. Solana uses its own proof-of-possession labels, shown above. The Solana program also uses raw ASCII labels for epoch tickets (`MOLPHA_TICKET_V1`, `MOLPHA_TICKET_ID_V1`, `MOLPHA_DISPATCH_V1`); see [Epoch settlement](/protocol/solana-program#epoch-settlement).
+These are identical in every implementation. The round ID uses `MOLPHA_PULL_ROUND_V1` and gateway request authorization uses `MOLPHA_REQAUTH_V1`; neither is part of the signed message. Solana uses its own proof-of-possession labels, shown above, and raw ASCII labels for epoch tickets (`MOLPHA_TICKET_V1`, `MOLPHA_TICKET_ID_V1`, `MOLPHA_DISPATCH_V1`); see [Epoch settlement](/protocol/solana-program#epoch-settlement).
 
 ## The off-chain round
 
-The node network and the gateways run the signing session: nonce commitments, message transport and retries. Whatever the transport, a verifier accepts only an aggregate that:
+The node network and the gateway run the signing session: nonce commitments, message transport and retries. Whatever the transport, a verifier accepts only an aggregate that:
 
 - covers `(value, sourceId, registryVersion, signaturesRequired, timestamp, signersBitmap)` under `MOLPHA_MESSAGE_V1`;
-- comes from at least `signaturesRequired` signers, all inside the selection set;
+- comes from at least `signaturesRequired` signers, each a live slot of that registry version, with at most one provider;
 - is a plain-sum aggregate over exactly the keys in `signersBitmap`.

@@ -1,0 +1,16 @@
+---
+title: "Session status"
+sidebarTitle: Session status
+openapi: "gateway-openapi.yaml GET /v1/session"
+---
+
+Says who the bearer token signed in as, the subscription it acts under as the chain has it now, and how many rounds the current term has used. An unknown, expired or revoked token is `401` and costs no chain read.
+
+- `role` is `owner` or `delegate`.
+- `subscription.active` says the signed-in key may run rounds now: the term has not ended and, for a delegate, its delegate account exists. An inactive or missing subscription is still `200`, with `active: false` and `usage: null`.
+- `usage.used` counts every key's rounds under the subscription this term, and `usage.usedByYou` the signed-in key's own. The count includes rounds reserved and not yet served. The counters reset at `usage.termEndsAt`.
+- `subscription.maxRounds` is the owner-wide quota per term. `delegate.maxRounds` is a delegate's own cap, the smaller of the plan's quota and the delegate's `max_data_requests`; `delegate` is `null` for an owner.
+
+<Note>
+Served only when [`GET /v1/info`](/gateways/api/info) reports `sessionAuth: true`; otherwise this route returns `404`.
+</Note>

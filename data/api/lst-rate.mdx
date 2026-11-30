@@ -1,5 +1,21 @@
 ---
 title: "Liquid staking token exchange rate"
-sidebarTitle: "Lst rate"
-openapi: "data-openapi.json GET /v1/{chain}/lst/{token}/rate"
+sidebarTitle: "Liquid staking token exchange rate"
+openapi: "data-openapi.json GET /v1/data/lst/rate"
 ---
+
+Template `lst.rate@1` · Yield · LST and LRT exchange rate · reads EVM, Solana
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/lst/rate` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/lst/rate/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/lst/rate/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/lst/rate/source?chain=ethereum&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/lst/rate?chain=ethereum&token=0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0"
+```

@@ -1,0 +1,21 @@
+---
+title: "Pool spot against its TWAP"
+sidebarTitle: "Pool spot against its TWAP"
+openapi: "data-openapi.json GET /v1/data/dex/pool/twapDeviation"
+---
+
+Template `dex.pool.twapDeviation@1` · Derived · spot against TWAP · reads EVM
+
+| Route | Answer | Cost |
+| --- | --- | --- |
+| `GET /v1/data/dex/pool/twapDeviation` | The threshold-signed value ([Signed reads](/data/signed-reads)) | One round: x402 or one unit of your plan |
+| `GET /v1/data/dex/pool/twapDeviation/source` | The source and its `sourceId` | Free |
+| `GET /v1/data/dex/pool/twapDeviation/dry-run` | A status-only run on one node, no value | Free |
+
+```bash
+# The source these parameters build, and its sourceId (free)
+curl "https://gateway.molpha.io/v1/data/dex/pool/twapDeviation/source?chain=base&pool=0xd0b53d9277642d899df5c87a3966a349a798f224"
+
+# The signed value with a sign-in session (without one, the answer is the x402 quote)
+curl -H "Authorization: Bearer $MOLPHA_SESSION" "https://gateway.molpha.io/v1/data/dex/pool/twapDeviation?chain=base&pool=0xd0b53d9277642d899df5c87a3966a349a798f224"
+```

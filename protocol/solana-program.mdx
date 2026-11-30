@@ -4,19 +4,20 @@ sidebarTitle: "Solana program"
 description: "Accounts, instructions, epoch rewards, node deposits and slashing in the Molpha Solana program."
 ---
 
-This page describes the internals of the Molpha Solana program: its accounts, every instruction, how epoch rewards are paid and how nodes are punished. To read or write feeds from your own program, see [Solana verifier](/verifiers/solana) instead.
+This page describes the internals of the Molpha Solana program: its accounts, every instruction, how epoch rewards are paid and how nodes are punished. To read or write feeds from your own program, see [Verify on Solana](/verifiers/solana) instead.
 
-The program (`molpha`, Anchor, ID `MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs`) is Molpha's canonical settlement layer. It holds the versioned node registry, node deposits, registered gateways, plans and subscriptions, epoch rewards and `Feed` accounts. All amounts are USDC, the mint in `ProtocolConfig.usdc_mint`.
+The program (`molpha`, Anchor, ID `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` on devnet) is Molpha's canonical settlement layer. It holds the versioned registry of nodes and provider signers, node deposits, registered gateways, plans and subscriptions, epoch rewards and `Feed` accounts. All amounts are USDC, the mint in `ProtocolConfig.usdc_mint`. Signature verification comes from the [`molpha-verifier`](https://crates.io/crates/molpha-verifier) crate, version `0.4.0`.
 
 ## Account model
 
 | Account | Seeds | Purpose |
 | --- | --- | --- |
-| `ProtocolConfig` | `["molpha_config"]` | Global configuration: authority, USDC mint, fees, deposit size, timing parameters. The treasury is this PDA's USDC token account |
-| `RegistryState` | `["molpha_registry"]` | Pointer to the current registry version. Owns the node deposit vault |
-| `Registry` | `["molpha_registry", version_u32_le]` | One registry version: ordered `Node` addresses, node count, redundancy buffer, `active_from`, `grace_active_until`. See [Registry versions](/concepts/registry-versions) |
-| `Node` | `["molpha_node", node_owner]` | Node identity: secp256k1 key `(x, y)`, status, endpoint, locked deposit, claimable rewards |
-| `Secp256k1KeyClaim` | `["molpha_secp_key", keccak256(compressed_pubkey)]` | Reserves a signing key so it can be registered only once |
+| `ProtocolConfig` | `["molpha_config"]` | Global configuration: authority, USDC mint, fees, deposit size, timing parameters, `min_signers` |
+| `RegistryState` | `["molpha_registry"]` | Pointer to the current registry version |
+| `Registry` | `["molpha_registry", version_u32_le]` | One registry version: header (`active_from`, `grace_active_until`, slot counts, redundancy buffer), then one `(account, x, y)` record per node slot and per provider slot. See [Registry versions](/concepts/registry-versions) |
+| `Node` | `["molpha_node", node_owner]` | Node identity: current secp256k1 key `(x, y)`, status, endpoint, locked deposit, claimable rewards |
+| `Provider` | `["molpha_provider", provider_id_u32_le]` | A provider signer: ID, authority, current key, p2p key, slot, status. Locks no deposit |
+| `KeyXClaim` | `["molpha_key_x", x]` | Reserves a signing key's x-coordinate forever, so a key (or its negation) can be registered once |
 | `Gateway` | `["molpha_gateway", gateway_authority]` | A gateway registered by the protocol authority: authority key, endpoint, status. Holds no funds |
 | `Plan` | `["molpha_plan", plan_type_u8]` | Subscription tier |
 | `Subscription` | `["molpha_subscription", owner]` | Subscriber state |
@@ -26,7 +27,9 @@ The program (`molpha`, Anchor, ID `MoLF3pgVA9MENSuEujxNNSMaTo71aLyewaH5nrWfUZs`)
 | `TicketMarker` | `["molpha_ticket", ticket_id]` | Marks a round as already counted as a ticket |
 | `PunishmentCase` | `["molpha_punishment", evidence_hash]` | Record of an executed punishment; the same evidence cannot be filed twice |
 
-A `Registry` stores `Node` addresses, not keys. Verification reads each signer's key from its `Node` account, and bit `i` of a signers bitmap refers to `registry.nodes[i]`.
+The treasury is the associated token account of `ProtocolConfig`; the node deposit vault is the associated token account of `RegistryState`.
+
+A `Registry` version stores each member's key as it was when the version was published. Verification reads signer keys from the version the attestation names, so no instruction that verifies an attestation takes `Node` accounts. Bit `i < 64` of a signers bitmap is node slot `i`, and bit `64 + p` is provider slot `p`. Removing a member leaves a hole; see [Stable slots](/concepts/registry-versions#stable-slots).
 
 ## Main instructions
 
@@ -34,7 +37,7 @@ A `Registry` stores `Node` addresses, not keys. Verification reads each signer's
 
 | Instruction | Purpose |
 | --- | --- |
-| `submit_attestation(args)` | Verify an attestation and write it to the submitter's `Feed`. The only instruction that creates or updates a `Feed`. See [Solana verifier](/verifiers/solana) |
+| `submit_attestation(args)` | Verify an attestation and write it to the submitter's `Feed`. The only instruction that creates or updates a `Feed`. See [Verify on Solana](/verifiers/solana) |
 | `submit_ticket(epoch, attestation, roster_slots, coalition_key)` | Record a sampled round as participation evidence for its epoch |
 | `sweep_treasury_revenue(open_epoch)` | Book unswept treasury income into the open epoch's pool |
 | `finalize_epoch(epoch)` | Freeze an epoch's payout weights after its ticket window and create the epoch two ahead |
@@ -42,6 +45,7 @@ A `Registry` stores `Node` addresses, not keys. Verification reads each signer's
 | `close_epoch(epoch, open_epoch)`, `close_ticket_marker()` | Close finished accounts and return their rent |
 | `slash_offence(offence)` | Punish nodes with on-chain evidence; the reporter earns a bounty |
 | `reinstate_node()` | Return a frozen node to the registry after its freeze window (the protocol authority can do it earlier) |
+| `extend_registry(members)` | Allocate the next registry version ahead of the instruction that publishes it; needed only above 106 records |
 
 ### Subscribers
 
@@ -51,13 +55,14 @@ A `Registry` stores `Node` addresses, not keys. Verification reads each signer's
 | `extend_subscription()` | Pay again and extend `valid_until` by 30 days |
 | `add_delegate(args)`, `remove_delegate(args)` | Manage delegated authorities |
 
-### Node owners
+### Node owners and provider authorities
 
 | Instruction | Signers | Purpose |
 | --- | --- | --- |
-| `register_node(args)` | Protocol authority and node owner | Check the key's proof of possession, claim the key, lock the deposit, append the node in a new registry version |
-| `update_node_endpoint(args)` | Node owner | Change the node's IP and port |
-| `deactivate_node(node_owner)` | Node owner or protocol authority | Remove the node in a new registry version and start the withdrawal cooldown |
+| `register_node(args)` | Protocol authority and node owner (or provider authority) | Check the key's proof of possession, claim the key, lock the deposit (nodes only) and put the member in the lowest free slot of a new registry version |
+| `rotate_node_key(proof)` | Node owner (or provider authority), with the current key | Replace the signing key in the same slot under a new registry version. At most once per `max_settlement_delay_seconds` |
+| `update_node_endpoint(endpoint)` | Node owner or provider authority | Change the node's IP and port, or the provider's p2p key |
+| `deactivate_node(node_owner)` | Node owner or protocol authority | Remove the member in a new registry version (its slot becomes a hole) and start the withdrawal cooldown |
 | `withdraw_node_deposit()` | Node owner | Withdraw the remaining deposit of a deactivated or tombstoned node after the cooldown |
 | `claim_node_rewards()` | Node owner | Withdraw credited rewards |
 
@@ -72,7 +77,7 @@ A `Registry` stores `Node` addresses, not keys. Verification reads each signer's
 | `register_gateway(args)`, `deactivate_gateway()` | Manage the gateways allowed to sign ticket dispatches |
 | `withdraw_protocol_reserve(amount)` | Withdraw protocol fees and slashing proceeds, capped at the protocol's own reserve so node rewards and epoch pools stay out of reach |
 
-The program has no per-round settlement instruction, round receipt or escrow. For subscriptions, the gateway counts rounds off chain against the plan limits. For [x402](/access-models/x402), the payer's USDC goes directly to the treasury and the gateway enforces payment at admission.
+The program has no per-round settlement instruction, round receipt or escrow. For subscriptions, the gateway counts rounds off chain against the plan limits. For [x402](/access-models/x402), the payer's USDC goes directly to the treasury and the gateway enforces payment at admission. `ProtocolConfig` publishes the x402 price inputs, `x402_round_base` and `reward_per_signature` (a round costs `x402_round_base + (signaturesRequired + redundancy buffer) · reward_per_signature`); the program does not read them.
 
 ## Epoch settlement
 
@@ -82,7 +87,7 @@ Nodes are paid per epoch from a pool, not per round. A small, unpredictable samp
 | --- | --- |
 | Ticket test | A round is a ticket when the first 8 bytes of `keccak256("MOLPHA_TICKET_V1" ‖ message ‖ s ‖ commitment)`, read big-endian, are below the epoch threshold `tau`. The hash covers the aggregate signature, so nobody can predict it before the round is signed |
 | Dispatch signature | The instruction before `submit_ticket` must be an Ed25519 verification of an active `Gateway` authority's signature over `keccak256("MOLPHA_DISPATCH_V1" ‖ program_id ‖ source_id ‖ u8(signatures_required) ‖ u32be(registry_version) ‖ u64be(timestamp))` |
-| Verification | `submit_ticket` verifies the attestation, re-derives the selection set and adds the selected and signing nodes to the epoch counters |
+| Verification | `submit_ticket` verifies the attestation, re-derives the round's committee with the node quorum (one less than `signatures_required` when a provider signed), and adds the selected and signing nodes to the epoch counters. Provider bits earn no credit |
 | One ticket per round | The `TicketMarker` address derives from `keccak256("MOLPHA_TICKET_ID_V1" ‖ source_id ‖ u8(signatures_required) ‖ u64be(timestamp))`, so a round counts once whatever its signer subset |
 | Windows | The round's `timestamp / 1000` must fall inside the epoch window, the ticket must arrive before the epoch end plus its ticket grace, and the registry version must have been active at the round's own time |
 | Pool | `sweep_treasury_revenue` splits unswept treasury income: `protocol_fee_bps` goes to the protocol reserve, the rest to the open epoch's pool. Slashing proceeds are not swept |
@@ -100,7 +105,7 @@ Anyone can call `slash_offence` with evidence. The program validates it, applies
 | Offence | Evidence | Slash | Membership |
 | --- | --- | --- | --- |
 | `Equivocation` | Two valid attestations for one round with different values | 100% | Tombstoned |
-| `UnsolicitedSigning` | A valid attestation with a signer outside the selection set | 100% | Tombstoned |
+| `UnsolicitedSigning` | A valid attestation with a node signer outside the round's committee | 100% | Tombstoned |
 | `CommitmentReuse` | One aggregate nonce commitment used for two different messages | 50% | Tombstoned |
 | `NonceReuse` | Two verifying partial signatures against one committed nonce pair | 100% | Tombstoned |
 | `Inactivity` | Availability below the floor in a finalized epoch | 0% | Frozen for one day |

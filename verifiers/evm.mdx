@@ -5,17 +5,17 @@ description: "Verify Molpha attestations in Solidity: install the verifier inter
 
 This page shows how to verify a Molpha attestation in a Solidity contract and act on its value in the same transaction. It is for EVM developers; the second half is the contract reference.
 
-The verifier is a stateless `view` contract. It checks that enough selected nodes signed the payload under the stated registry version, and optionally that the payload is fresh. Your contract owns source and threshold policy, replay protection and value decoding.
+The verifier is a stateless `view` contract. It checks that at least `signaturesRequired` registered nodes signed the payload under the stated registry version, and optionally that the payload is fresh. It does not check which nodes the round was assigned to: any quorum of live node slots verifies. Your contract owns source and threshold policy, replay protection and value decoding.
 
 ## Install
 
-The interface, result codes and consumer library live in [`molpha/evm-verifier`](https://github.com/molpha/evm-verifier) (Apache-2.0). Add it as a Foundry dependency:
+The interface, result codes and consumer library live in [`molpha/evm-verifier`](https://github.com/molpha/evm-verifier) (Apache-2.0). Add it as a Foundry dependency, pinned to the commit that records the deployed verifier:
 
 ```bash
-forge install molpha/evm-verifier@chivchyn
+forge install molpha/evm-verifier@b92daa63b832c52ba1d040ee93c61ea10e4dd0d1
 ```
 
-`chivchyn` is the release tag that matches the deployed verifier.
+There is no release tag for this deployment yet. The older `chivchyn` tag predates this verifier; don't use it.
 
 ```toml remappings.txt
 @molpha/evm-verifier/=lib/evm-verifier/src/
@@ -25,9 +25,10 @@ forge install molpha/evm-verifier@chivchyn
 import {IVerifier} from "@molpha/evm-verifier/interfaces/IVerifier.sol";
 import {MolphaLib} from "@molpha/evm-verifier/consumer/MolphaLib.sol";
 import {VerifyCodes} from "@molpha/evm-verifier/libs/VerifyCodes.sol";
+import {MolphaAddresses} from "@molpha/evm-verifier/consumer/MolphaAddresses.sol";
 ```
 
-These three files compile on `>=0.8.4 <0.9.0` and import nothing outside the package. The `Verifier` contract itself (Solidity `0.8.31`, Cancun) is only needed if you run the repository's tests. Pin a deployed verifier address from [Deployments](/verifiers/deployments).
+These files compile on `>=0.8.4 <0.9.0` and import nothing outside the package. The `Verifier` contract itself (Solidity `0.8.31`, Cancun) is only needed if you run the repository's tests. `MolphaAddresses.VERIFIER` at this commit is the deployed address, `0xae75409cb23EB85023d23A7AE37B322e53B9d485`, on all five chains listed in [Deployments](/verifiers/deployments).
 
 ## Verify an attestation
 
@@ -105,21 +106,30 @@ For unit tests, `src/test-utils/MockVerifier.sol` exposes a `verify` with a conf
 [`buildEvmVerifierArgs`](/sdk/reference#buildevmverifierargs) maps the `Attestation` returned by `sdk.gateway.requestSignedData` (see the [backend quickstart](/quickstarts/backend)) onto the on-chain structs. It has no viem or ethers dependency. `maxAge` is required: seconds, `0` to disable freshness.
 
 ```ts
-import { buildEvmVerifierArgs, MOLPHA_VERIFIER_ABI, parseEvmVerifyResult } from "@molpha/sdk";
+import { createPublicClient, http } from "viem";
+import { sepolia } from "viem/chains";
+import {
+  buildEvmVerifierArgs,
+  MOLPHA_VERIFIER_ABI,
+  MOLPHA_VERIFIER_ADDRESS,
+  parseEvmVerifyResult,
+} from "@molpha/sdk/evm";
 
+const client = createPublicClient({ chain: sepolia, transport: http() });
 const { attestation, maxAge } = buildEvmVerifierArgs(result, { maxAge: 60 });
 
-// Dry-run against the verifier (viem). Pass `attestation` to your own contract the same way.
+// Dry-run against the verifier. Pass `attestation` to your own contract the same way.
 const out = await client.readContract({
-  address: verifierAddress,
+  address: MOLPHA_VERIFIER_ADDRESS,
   abi: MOLPHA_VERIFIER_ABI,
   functionName: "verify",
   args: [attestation, maxAge],
 });
 const { success, code, reason } = parseEvmVerifyResult(out);
+// { success: true, code: 0, reason: "OK" }
 ```
 
-For a raw `eth_call`, `encodeEvmVerifyCalldata({ attestation, maxAge })` returns the calldata and `parseEvmVerifyResult` also accepts the 64-byte return data.
+`MOLPHA_VERIFIER_ADDRESS` is the same on all five chains. For a raw `eth_call`, `encodeEvmVerifyCalldata({ attestation, maxAge })` returns the calldata and `parseEvmVerifyResult` also accepts the 64-byte return data. `parseEvmVerifyResult` throws when `success` and `code` disagree, which means the call did not reach a Molpha verifier. The same helpers are exported from `@molpha/sdk`.
 
 | SDK `Attestation` field | On-chain field |
 | --- | --- |
@@ -173,7 +183,7 @@ struct AttestationPayload {
 struct SchnorrSignature {
     bytes32 signature;          // aggregate Schnorr scalar s
     address commitment;         // address of the nonce point R
-    uint256 signersBitmap;      // bit i set iff node index i signed
+    uint256 signersBitmap;      // bit i set iff key slot i signed
 }
 
 struct Attestation {
@@ -182,7 +192,7 @@ struct Attestation {
 }
 ```
 
-Bit `i` of `signersBitmap` maps to 0-based node index `i` in that registry version. Indices can change between versions, so an index is valid for one version only.
+Bit `i` of `signersBitmap` is key slot `i` of that registry version. A node keeps its slot for as long as it is registered: removing a node leaves a hole, and a later node may take the lowest hole. The slots match the Solana registry's node slots.
 
 ### `verify`
 
@@ -200,7 +210,7 @@ Checks run in this order and stop at the first failure:
 1. Calldata guards: `signaturesRequired`, `signersBitmap`, `signature` or `commitment` is zero, `signature >= Q`, or fewer set bits than `signaturesRequired` → `R_MALFORMED`.
 2. Freshness, only when `maxAge != 0`: timestamp in a future second → `R_MALFORMED`; older than `maxAge` → `R_STALE`.
 3. Registry version lifetime → `R_BAD_REGISTRY_VERSION`, `R_NOT_YET_ACTIVE` or `R_VERSION_EXPIRED`.
-4. Signers outside the derived selection set → `R_BAD_QUORUM`. Selection math is on [Cryptography](/protocol/cryptography).
+4. A set bit names no live node (past the last slot, or on a hole) → `R_BAD_QUORUM`. Committee selection is not checked.
 5. Aggregate key is the point at infinity → `R_BAD_AGGREGATE`.
 6. Schnorr check fails → `R_BAD_SIGNATURE`.
 
@@ -217,16 +227,16 @@ Defined in `src/libs/VerifyCodes.sol`. The numbering is shared with the Starknet
 | 4 | `R_NOT_YET_ACTIVE` | `timestamp / 1000` is before the version's activation |
 | 5 | `R_VERSION_EXPIRED` | The version was superseded more than 60 s before `timestamp / 1000` |
 | 6 | `R_COMPROMISED_QUORUM` | Reserved, never returned |
-| 7 | `R_BAD_QUORUM` | Signers are not within the selection set, or the version has no nodes |
+| 7 | `R_BAD_QUORUM` | A set bit names no live node: past the last slot or on a hole. A Solana provider bit (64 or above) lands here, since this verifier has no provider slots |
 | 8 | `R_BAD_AGGREGATE` | The signers' aggregate public key is the point at infinity |
 | 9 | `R_BAD_SIGNATURE` | The aggregate Schnorr signature does not verify |
 | 10 | `R_STALE` | Older than `maxAge` |
 
 ### Registry versions
 
-Every registry change publishes a new version whose `activatesAt` is the block timestamp of that transaction. A version accepts payloads whose `timestamp / 1000` lies in `[activatesAt(v), activatesAt(v + 1) + 60]`; the latest version has no upper bound. The test uses the payload timestamp, not the current block time, so a round signed inside that window keeps verifying with `maxAge = 0`. Pass the exact `registryVersion` the nodes signed under. See [Registry versions](/concepts/registry-versions).
+Every registry change publishes a new version whose `activatesAt` is the block timestamp of that transaction. A version accepts payloads whose `timestamp / 1000` lies in `[activatesAt(v), activatesAt(v + 1) + 60]`; the latest version has no upper bound. The test uses the payload timestamp, not the current block time, so a round signed inside that window keeps verifying with `maxAge = 0`. Pass the exact `registryVersion` the nodes signed under. The owner replays Solana's node changes by hand, so a version must exist here before rounds signed under it verify. See [Registry versions](/concepts/registry-versions#how-evm-and-starknet-mirror-solana).
 
-Useful reads: `getRegistryVersion()`, `activatesAt(uint256)`, `retiredAt(uint256)`, `isLatestVersion(uint256)`, `getTotalNodes()`, `isNode(address)`, `nodeStatus(address)` (`0` never registered, `1` active, `2` retired) and `redundancyBuffer()`. Version-keyed reads revert with `InvalidRegistryVersion` for a version that was never published.
+Useful reads: `getRegistryVersion()`, `activatesAt(uint256)`, `retiredAt(uint256)`, `isLatestVersion(uint256)`, `getTotalNodes()` (slots, holes included), `isNode(address)`, `nodeStatus(address)` (`0` never registered, `1` active, `2` retired), and `getRegistryRoot` / `getRegistryPointer` for the current or a given version. Version-keyed reads revert with `InvalidRegistryVersion` for a version that was never published. The verifier keeps no redundancy buffer.
 
 ### Admin functions
 
@@ -234,30 +244,29 @@ These belong to the verifier's owner (Solady `Ownable`); other callers revert wi
 
 | Function | Effect |
 | --- | --- |
-| `addNode(bytes compressedPubKey, SchnorrProof pop)` | Registers a node after checking its proof-of-possession. Up to 256 nodes; a previously registered address cannot be added again. Emits `LogNodeAdded`. |
-| `removeNode(address node, uint256 index)` | Removes the node at `index` (swap-and-pop). Emits `LogNodeRemoved`. |
-| `setRedundancyBuffer(uint256)` | Changes the selection buffer (max 256) under a new version, so earlier signatures keep verifying against their own version. Emits `LogRedundancyBufferUpdated`. |
+| `addNode(bytes compressedPubKey, SchnorrProof pop)` | Registers a node after checking its proof-of-possession, in the lowest hole or after the last slot. Up to 256 slots; a previously registered address cannot be added again. Emits `LogNodeAdded` with the slot. |
+| `removeNode(address node, uint256 index)` | Removes the node in slot `index`, which becomes a hole; no other node moves, and trailing holes are trimmed. Emits `LogNodeRemoved`. |
 | `transferOwnership(address)` | Inherited from Solady `Ownable`, with the two-step handover and `renounceOwnership()`. |
 
 ### Gas
 
-Measured with `test/gas/Verifier.gas.t.sol` (`VerifierGasTest`, redundancy buffer `2`, `maxAge = 0`, Solidity `0.8.31`, Cancun, IR, 1M optimizer runs); re-run for your configuration:
+Measured with `test/gas/Verifier.gas.t.sol` (`VerifierGasTest`, `maxAge = 0`, Solidity `0.8.31`, Cancun, IR, 1M optimizer runs); re-run for your configuration:
 
 ```bash
 FOUNDRY_PROFILE=gas forge test -vv --match-contract VerifierGasTest
 ```
 
-| Active nodes | Signers | Cold total | Warm total | Warm execution |
+| Active nodes | Signers | Execution | Calldata | Total |
 | ---: | ---: | ---: | ---: | ---: |
-| 8 | 5 | 40,022 | 37,996 | 14,652 |
-| 256 | 1 | 36,932 | 34,300 | 10,956 |
-| 256 | 5 | 45,163 | 41,909 | 18,529 |
-| 256 | 9 | 51,680 | 47,837 | 24,421 |
-| 256 | 18 | 63,684 | 59,426 | 35,914 |
-| 256 | 32 | 81,477 | 76,397 | 52,837 |
-| 256 | 64 | 120,798 | 115,104 | 91,436 |
+| 8 | 5 | 13,979 | 2,308 | 37,287 |
+| 256 | 1 | 9,251 | 2,320 | 32,571 |
+| 256 | 5 | 15,428 | 2,344 | 38,772 |
+| 256 | 9 | 19,921 | 2,392 | 43,313 |
+| 256 | 18 | 29,782 | 2,488 | 53,270 |
+| 256 | 32 | 44,834 | 2,524 | 68,358 |
+| 256 | 64 | 80,724 | 2,644 | 104,368 |
 
-Totals include calldata gas and the 21,000 base. Cost grows with the number of signers, not the registry size: `verify` reads only the signers' keys and does one EC addition per signer.
+These are warm-state figures, and the total includes the 21,000 base. A first call in a block pays roughly 2,000 to 5,300 more for cold storage and account access. Cost grows with the number of signers, not the registry size: `verify` reads only the signers' keys and does one EC addition per signer.
 
 Report vulnerabilities through [`SECURITY.md`](https://github.com/molpha/evm-verifier/blob/main/SECURITY.md), not public issues. Trust assumptions are on [Security model](/protocol/security-model).
 
