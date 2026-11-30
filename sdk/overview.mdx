@@ -15,8 +15,12 @@ The SDK has three parts:
 ## Installation
 
 ```bash
-npm install @molpha/sdk @anchor-lang/core bn.js
+npm install @molpha/sdk@dev @anchor-lang/core bn.js
 ```
+
+<Note>
+The source format described in these docs is in the `dev` release line (`0.3.0-dev-…`). The npm `latest` tag (`0.2.0`) predates it and still takes an `apiConfig`, so install `@molpha/sdk@dev` until a stable release ships.
+</Note>
 
 - Requires Node.js `>=20.19.0`. The package is ESM-only and marked `"sideEffects": false`.
 - `@anchor-lang/core` and `bn.js` are peer dependencies used by the Solana client. You do not need `@solana/web3.js`, `@coral-xyz/anchor` or `@solana/spl-token`.
@@ -61,7 +65,7 @@ const sdk = new MolphaSDK({
 | [`sdk.solana.submitAttestation(attestation, opts?)`](/sdk/reference#molphasolanaclient) | Verify and write one attestation to the submitter's `Feed` account. |
 | [`sdk.solana.submitAttestations(attestations, opts?)`](/sdk/reference#batch-submit) | Submit several attestations of one feed in one transaction. |
 | [`sdk.solana.readFeed(sourceId, signaturesRequired, submitter?)`](/sdk/reference#molphasolanaclient) | Read a `Feed` account, or `null` before its first submit. |
-| [`deriveSourceIdString(apiConfig)`](/sdk/reference#derivation-helpers) | Compute the `sourceId` of an API config. |
+| [`deriveSourceIdHex(source)`](/sdk/reference#derivation-helpers) | Compute the `sourceId` of a source. |
 | [`buildEvmVerifierArgs(result, { maxAge })`](/sdk/reference#buildevmverifierargs) | Arguments for the EVM verifier's `verify`. |
 | [`buildStarknetVerifierArgs(result, { maxAge })`](/sdk/reference#buildstarknetverifierargs) | Arguments for the Starknet verifier's `verify`. |
 
@@ -83,6 +87,18 @@ const wallet = {
 ```
 
 The `as MolphaWallet` assertion is needed because the Anchor `Wallet` type declares `payer`. A wallet with neither `payer` nor `signAuthMessage` sends an all-zero auth signature, which the gateway rejects with HTTP 401.
+
+## Molpha Data
+
+`@molpha/sdk/data` is a browser-safe client for [Molpha Data](/data/overview): the template catalog, unsigned reads,
+and signed reads paid with your session, RequestAuth or x402 payment. It re-hashes every source the service returns
+and checks a signed envelope's attestation and verifier calldata before handing it over.
+
+```ts
+import { MolphaDataClient } from "@molpha/sdk/data";
+
+const env = await new MolphaDataClient().read({ template: "token.supply", params: { chain: "base", token: usdc } });
+```
 
 <CardGroup cols={3}>
   <Card title="Backend quickstart" href="/quickstarts/backend">

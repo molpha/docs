@@ -14,7 +14,7 @@ An attestation is a `payload` plus a `signature`.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `value` | `bytes32` | The signed result as a 32-byte big-endian word. Its encoding is defined by the source; see [Values](/concepts/feeds#values). |
-| `sourceId` | `bytes32` | `keccak256` of the canonical API config. See [Source ID](/concepts/feeds#source-id). |
+| `sourceId` | `bytes32` | `keccak256` of the canonical source. See [Source ID](/concepts/feeds#source-id). |
 | `registryVersion` | `uint32` | The node-set snapshot the round was signed under. See [Registry versions](/concepts/registry-versions). |
 | `signaturesRequired` | `uint8` | The quorum the round was run at. |
 | `timestamp` | `uint64` | Round time in unix **milliseconds**, assigned by the gateway. See [Round timing](#round-timing). |

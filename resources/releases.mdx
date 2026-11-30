@@ -19,11 +19,13 @@ Future scope and order can change.
 ## Chivchyn (A3)
 
 **Protocol**
-- A source is identified only by its `sourceId`, the hash of its canonical API config. There is no feed registration; `submit_attestation` creates a `Feed` per source, quorum and submitter on first write.
+- A source is identified only by its `sourceId`, the hash of its canonical source document. There is no feed registration; `submit_attestation` creates a `Feed` per source, quorum and submitter on first write.
 - The signed object is an `Attestation`: payload plus aggregate signature, with a 141-byte signed message.
 - Every registry change creates an immutable snapshot; a superseded version stays valid for a grace period.
 - Round timestamps are unix milliseconds on a fixed 100 ms grid assigned by the gateway; requests for one source and quorum in the same tick share a round.
 - Median tolerance mode for numeric sources that move between fetches.
+- A typed source document replaces the single-URL API config: up to four inputs (HTTP, EVM, Starknet, Solana), exact-decimal transforms, assertions and a declared 32-byte output, with a `keccak256` output for data longer than a word. See [Sources and feeds](/concepts/feeds).
+- Chain data sources: contract and account reads on 39 listed chains (Ethereum, Base, Arbitrum, OP, Polygon, BNB and more, plus Solana and Starknet), pinned to a block derived from the round's time so exact mode works on changing state. Nodes read through Alchemy, Infura and Helius with verified fallbacks. See [Chain data sources](/concepts/chains).
 
 **Economics**
 - Rewards are paid per epoch from a pool funded by subscriptions and x402 payments, using sampled rounds (tickets) as participation evidence. There is no per-round settlement.
@@ -31,7 +33,7 @@ Future scope and order can change.
 - Nodes post a USDC deposit. `slash_offence` punishes equivocation, unsolicited signing, commitment reuse and nonce reuse with on-chain evidence, and freezes inactive nodes.
 
 **Developer tools**
-- SDK: `requestSignedData`, `requestAndSubmit`, batch submits (`submitAttestations`) and `requestMany`.
+- SDK: `requestSignedData`, `requestAndSubmit`, batch submits (`submitAttestations`) and `requestMany`, with `defineSource` and `jsonPriceSource` to build sources (install `@molpha/sdk@dev`).
 - EVM and Starknet verifiers: `verify(attestation, maxAge)` returns `(success, code)` and never reverts on rejection.
 - MCP server: hosted at `mcp.molpha.io` with Sign-In-With-X sessions and wallet-signed x402 payments, or local over stdio.
 - Integrated data providers and x402-paywalled API sources.

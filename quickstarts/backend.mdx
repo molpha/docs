@@ -19,10 +19,10 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
 <Steps>
   <Step title="Install">
     ```bash
-    npm install @molpha/sdk @anchor-lang/core bn.js
+    npm install @molpha/sdk@dev @anchor-lang/core bn.js
     ```
 
-    Requires Node.js 20.19 or later. `@anchor-lang/core` and `bn.js` are peer dependencies.
+    `@molpha/sdk@dev` is the release line with the source format used below; the npm `latest` tag (`0.2.0`) still takes an `apiConfig`. Requires Node.js 20.19 or later. `@anchor-lang/core` and `bn.js` are peer dependencies.
   </Step>
 
   <Step title="Initialize">
@@ -30,7 +30,7 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
     import { homedir } from "node:os";
     import { join } from "node:path";
     import { web3 } from "@anchor-lang/core";
-    import { MolphaSDK, PlanType, deriveSourceIdString } from "@molpha/sdk";
+    import { MolphaSDK, PlanType, jsonPriceSource } from "@molpha/sdk";
     import { walletFromKeypairFile } from "@molpha/sdk/utils";
 
     const wallet = walletFromKeypairFile(join(homedir(), ".config/solana/id.json"));
@@ -61,12 +61,13 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
 
   <Step title="Define a source">
     ```ts
-    const apiConfig = {
+    const source = jsonPriceSource({
       url: "https://api.drand.sh/public/1000", // a public, fixed JSON document
-      responseParser: "$.round",                // the number 1000
-    };
+      path: "$.round",                          // the number 1000
+      decimals: 0,
+    });
     const signaturesRequired = 3;
-    const sourceId = deriveSourceIdString(apiConfig); // needed later to read the feed
+    const sourceId = source.idHex; // needed later to read the feed
     ```
 
     This example source never changes, so every node reads the same value. Replace it with your own API afterwards: pick an endpoint that returns the same value to every node, or use [tolerance mode](/concepts/feeds#exact-and-tolerance-mode) for live-moving numbers. `signaturesRequired` must be at least 3, the network minimum.
@@ -74,7 +75,7 @@ The SDK is ESM-only. Put the code below in one file, `quickstart.ts`, in a proje
 
   <Step title="Request a signed attestation">
     ```ts
-    const result = await sdk.gateway.requestSignedData({ apiConfig, signaturesRequired, maxAge: 60 });
+    const result = await sdk.gateway.requestSignedData({ source, signaturesRequired, maxAge: 60 });
     console.log(result.value, result.payload.timestamp, result.signature.signersBitmap);
     ```
 

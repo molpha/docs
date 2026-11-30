@@ -11,7 +11,7 @@ This page maps Molpha's components and the invariants that let one signed attest
 flowchart LR
     Client["SDK · MCP · your backend"] -->|"round request"| GW["Gateway<br/>(Molpha)"]
     GW -->|"dispatch"| Nodes["Node network<br/>(independent operators)"]
-    Nodes -->|"fetch"| API["Data source API"]
+    Nodes -->|"fetch / read"| API["Data sources<br/>(HTTP APIs · chain state)"]
     Nodes -->|"aggregate signature"| GW
     GW -->|"attestation"| Client
     GW -.->|"sampled tickets"| SOL["Solana program<br/>registry · deposits · subscriptions<br/>epoch rewards · Feed accounts"]
@@ -22,7 +22,7 @@ flowchart LR
 
 | Component | Operated by | Role |
 | --- | --- | --- |
-| Node network | Independent node operators, registered by the protocol authority | Fetch the source; a deterministically selected subset signs each round with secp256k1 keys |
+| Node network | Independent node operators, registered by the protocol authority | Read the source's inputs (HTTP APIs, and EVM, Starknet and Solana state through their own RPC providers, at a block derived from the round's time); a deterministically selected subset signs each round with secp256k1 keys. See [Chain data sources](/concepts/chains) |
 | Gateways | Molpha | Admit requests, enforce payment and quota, stamp the round timestamp, dispatch rounds to nodes, return the `Attestation`, and submit sampled rounds as epoch tickets. See [Gateways](/gateways/overview) |
 | Solana program | On-chain | Versioned node registry, node deposits and punishments, gateways, plans and subscriptions, epoch rewards, and `Feed` accounts written by permissionless `submit_attestation`. See [Solana program](/protocol/solana-program) |
 | EVM and Starknet verifiers | On-chain | Stateless: a mirror of the node key set plus `verify(attestation, maxAge)`. See [Verifiers](/verifiers/overview) |

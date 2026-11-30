@@ -26,7 +26,7 @@ sequenceDiagram
     G-->>C: 200 attestation + PAYMENT-RESPONSE receipt
 ```
 
-1. Send `POST /v1/x402/execute` with `signatures_required`, `registry_version` and `apiConfig`, without a payment header.
+1. Send `POST /v1/x402/execute` with `signatures_required`, `registry_version` and `source`, without a payment header.
 2. The gateway answers `402 Payment Required` with a base64 `PAYMENT-REQUIRED` header and the same object in the body. Its `accepts` entry gives the scheme `exact`, the Solana network, the amount, the USDC mint, `payTo`, `extra.feePayer` and `extra.memo`.
 3. Sign a payment that matches that entry exactly and retry the same body with `PAYMENT-SIGNATURE: <base64 payment payload>`.
 4. The gateway verifies the payment through its facilitator **before** dispatching the round, then settles it and returns the attestation with a `PAYMENT-RESPONSE` receipt.

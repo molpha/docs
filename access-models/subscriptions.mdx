@@ -17,7 +17,7 @@ Subscriptions are the producer access model. A subscription lets a wallet, and t
 1. Fund the owner wallet with Solana Devnet SOL and Devnet USDC from [Circle's faucet](https://faucet.circle.com/) (select **USDC** on **Solana Devnet**).
 2. Fetch the current plan price.
 3. Subscribe with an explicit `maxPriceUsdc` safety bound.
-4. Build the `apiConfig`. Its canonical hash is the `sourceId`; there is no separate feed ID to derive.
+4. Build the `source`. Its canonical hash is the `sourceId`; there is no separate feed ID to derive.
 5. Request signed updates through the gateway.
 6. Submit verified updates to Solana when you maintain a public feed account.
 

@@ -35,18 +35,19 @@ Both calls transfer the plan price in USDC. `maxPriceUsdc` is a safety bound: th
 Source identity is deterministic. No separate creation transaction is sent.
 
 ```ts
-import { deriveSourceIdString } from "@molpha/sdk";
+import { jsonPriceSource } from "@molpha/sdk";
 
-const apiConfig = {
+const source = jsonPriceSource({
   url: "https://api.drand.sh/public/1000", // replace with your API
-  responseParser: "$.round",
-};
+  path: "$.round",                          // the JSON number to sign
+  decimals: 0,                              // signed as an integer with this many decimals
+});
 
 const signaturesRequired = 3;
-const sourceId = deriveSourceIdString(apiConfig);
+const sourceId = source.idHex;
 ```
 
-`sourceId` is the keccak256 hash of the canonical `apiConfig`. The Solana `Feed` account is keyed by `(sourceId, signaturesRequired, submitter)`, and the first successful submit creates it if it does not exist.
+`sourceId` is the keccak256 hash of the source's canonical form. `jsonPriceSource` covers one JSON number from one URL; [`defineSource`](/sdk/reference#sources) builds anything else, including chain reads. The Solana `Feed` account is keyed by `(sourceId, signaturesRequired, submitter)`, and the first successful submit creates it if it does not exist.
 
 For numeric values that move between fetches, use [tolerance mode](/concepts/feeds#exact-and-tolerance-mode).
 
@@ -54,7 +55,7 @@ For numeric values that move between fetches, use [tolerance mode](/concepts/fee
 
 ```ts
 const { result, signature, feed } = await sdk.requestAndSubmit({
-  apiConfig,
+  source,
   signaturesRequired,
 });
 
@@ -66,7 +67,7 @@ console.log(account?.value, account?.timestamp.toString(), signature);
 
 ```ts
 const result = await sdk.gateway.requestSignedData({
-  apiConfig,
+  source,
   signaturesRequired,
 });
 
@@ -80,7 +81,7 @@ If the round succeeds but the Solana submit fails, `requestAndSubmit` throws `Su
 - Subscription must be active.
 - Requested quorum must be within the subscription's signer limit.
 - A consumer other than the owner must be an active [delegate](/access-models/delegates).
-- The gateway response must carry the `sourceId` derived from `apiConfig`; the SDK rejects a result that does not.
+- The gateway response must carry the `sourceId` derived from `source`; the SDK rejects a result that does not.
 - A submitted update must have a strictly newer `timestamp` than the one stored in the `Feed` account.
 
 ## Fast repeated rounds
@@ -91,7 +92,7 @@ For repeated updates, cache registry selection config and nodes:
 const context = await sdk.gateway.prepareContext();
 
 const result = await sdk.gateway.requestSignedData({
-  apiConfig,
+  source,
   signaturesRequired,
   context,
 });
@@ -109,8 +110,8 @@ const result = await sdk.gateway.requestSignedData({
 import { requestMany } from "@molpha/sdk";
 
 const results = await requestMany(sdk, [
-  { apiConfig, signaturesRequired, label: "price" },
-  { apiConfig: otherApiConfig, signaturesRequired },
+  { source, signaturesRequired, label: "price" },
+  { source: otherSource, signaturesRequired },
 ]);
 
 for (const r of results) {

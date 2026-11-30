@@ -5,71 +5,94 @@ description: "A source is an API definition identified by its hash. A feed is th
 
 Two terms appear throughout these docs:
 
-- A **source** is an API definition: a URL, how to call it, and how to extract one value. It is identified by its `sourceId`, the hash of its canonical config.
+- A **source** is a definition of one value: what to read (an HTTP API, a contract call or an account on a chain), how to decode it, how to compute the value, and how that value is encoded into 32 bytes. It is identified by its `sourceId`, the hash of its canonical form.
 - A **feed** is a Solana `Feed` account holding the latest verified value that one submitter wrote for a source at one quorum.
 
 There is no feed-creation step. A source exists as soon as you define it, and a `Feed` account is created the first time someone submits an attestation for it.
 
-## API config
+## Source
+
+A source is one JSON document. The TypeScript SDK fills in the defaults, so the common case is one call:
 
 ```ts
-const apiConfig = {
+import { jsonPriceSource } from "@molpha/sdk";
+
+const source = jsonPriceSource({
   url: "https://api.example.com/v1/finalized/price",
-  method: "GET",              // default "GET"
-  headers: {},                // default {}
-  responseParser: "$.price",  // JSONPath to the value
-  valueTransform: "",         // default ""
-};
+  path: "$.price",   // JSONPath to the value
+  decimals: 6,       // the signed value is price × 10^6, as an int256
+});
 ```
 
-`aggregation` is optional and switches the source to [tolerance mode](#exact-and-tolerance-mode). All fields are listed in the [SDK reference](/sdk/reference#apiconfig).
+The same source written out in full, which is what the gateway and the nodes receive:
+
+```json
+{
+  "v": "1",
+  "inputs": {
+    "px": {
+      "kind": "http",
+      "read": { "method": "GET", "url": "https://api.example.com/v1/finalized/price", "headers": {}, "body": null },
+      "decode": { "format": "json", "fields": { "value": { "path": "$.price" } } }
+    }
+  },
+  "transform": { "op": "rescale", "args": [{ "ref": "px.value" }], "scale": "6", "round": "halfEven" },
+  "assert": [],
+  "output": { "type": "int256", "decimals": "6" },
+  "aggregation": null
+}
+```
+
+| Part | What it does |
+| --- | --- |
+| `inputs` | One to four named reads. Each is an `http` request (`GET`, or `POST` with an exact body), an `evm` or `starknet` call, storage slot or balance read at a pinned block, or an `svm` account or token supply read. A decoder (`json`, `csv`, `xml`, `text`, `abi`, `felts`, `layout`) turns the response into named fields. |
+| `transform` | An expression over the fields (`px.value`), constants, and `$ts` (the round time in seconds) or `$block`. It computes in exact decimals: no floating point, and an overflow or a division by zero is an error, never a wrapped value. |
+| `assert` | Up to eight conditions that must hold. If one is false, no node signs, so a stale or implausible reading cannot be attested. |
+| `output` | How the result becomes the signed 32 bytes: `int256` or `uint256` with `decimals`, `bool`, `bytes32`, `string32`, or `keccak256`. |
+| `aggregation` | `null` for exact mode, or a median [tolerance policy](#exact-and-tolerance-mode). |
+
+Reading a contract or an account works the same way: the nodes agree on the block the round's time maps to (the finalized or safe block, `lagMs` behind it) and all read that block, so a chain source can be exact. A source names its chain by CAIP-2 id (`eip155:1`, `solana:…`); which chains a gateway accepts is its operator's choice. [Chain data sources](/concepts/chains) lists the supported chains and how to choose `finality` and `lagMs`. The full schema, every operator and the limits are in the [source format reference](/sdk/reference#sources).
 
 ## Source ID
 
 ```text
-sourceId      = keccak256(canonicalJson)
-canonicalJson = compact JSON of { url, method, headers, responseParser, valueTransform[, aggregation] }
-                in exactly that key order, defaults filled in, header names sorted
+sourceId = keccak256(canonical source bytes)
 ```
 
-- The same config gives the same `sourceId` for everyone, on every chain. It contains no owner, payer or quorum.
-- The canonical form is **not** RFC 8785 (JCS). Derive it with the SDK (`deriveSourceIdString(apiConfig)`) or the MCP `derive_source_id` tool rather than hashing by hand: one differing byte gives a different source.
-- The gateway and the nodes recompute it from the `apiConfig` you send, and the SDK rejects a response that names a different `sourceId`.
+- The canonical form is UTF-8 JSON with object keys sorted, no whitespace, and **every number written as a string**, so no one ever disagrees about how to print a number. It is a strict subset of RFC 8785 (JCS).
+- The same source gives the same `sourceId` for everyone, on every chain. It contains no owner, payer or quorum.
+- Derive it with the SDK (`deriveSourceIdHex(source)`) or the MCP `derive_source_id` tool rather than hashing by hand: one differing byte gives a different source.
+- The gateway and the nodes recompute it from the source you send, and the SDK rejects a response that names a different `sourceId`.
 
-### Private configs
+### Private sources
 
-Only the `sourceId` reaches the chain. An API key can stay private: reference it as `{{secret.<name>}}` in the config and send the value encrypted for the nodes, so the gateway never sees it. Encrypted secrets work on subscription rounds only. See [Private APIs](/sdk/gateway-api#private-apis).
+Only the `sourceId` reaches the chain. An API key can stay private: write `{{secret.<name>}}` in an `http` input's URL (after the host), a header value or a request body, and send the values encrypted for the nodes, so the gateway never sees them. A node accepts the decrypted source only if it is the public one with the placeholders filled in. Encrypted secrets work on subscription rounds only. See [Private APIs](/sdk/gateway-api#private-apis).
 
 ## Exact and tolerance mode
 
-By default a round is **exact**: every signing node must fetch a byte-identical value. Design exact sources around settled data:
+By default a round is **exact**: every signing node must produce the identical 32 bytes. Design exact sources around settled data:
 
-- Prefer finalized values over live-drifting ones.
+- Prefer finalized values over live-drifting ones, and for chain reads a block old enough to be final.
 - Avoid per-request timestamps, request IDs and unstable ordering in the response.
-- Point `responseParser` at exactly the field you need.
+- Point the decoder at exactly the field you need, and use `assert` to refuse a response that does not look right.
+- Do not read an account that changes every slot (an AMM pool, an order book) in exact mode. Nodes that are a slot apart would disagree and the round would fail.
 
 For numeric values that move between fetches, use **tolerance mode**. The nodes share their observations, drop outliers and sign the median:
 
 ```json
-"aggregation": {
-  "mode": "tolerance",
-  "rule": "median",
-  "maxDeviationBps": 50,
-  "maxAgeMs": 2000,
-  "numeric": { "type": "int256", "decimals": 8 }
-}
+"aggregation": { "mode": "tolerance", "rule": "median", "maxDeviationBps": "50", "maxAgeMs": "2000" }
 ```
 
 - `aggregation` is part of the `sourceId`, so a source's tolerance settings cannot change without changing its identity.
 - The round needs `signaturesRequired` of at least 3.
-- The signed value is a two's-complement `int256` scaled by `10^decimals`. Leave `valueTransform` empty.
+- The output must be `int256`: the signed value is a two's-complement integer scaled by `10^decimals` (the `output.decimals`). Each node's observation is the final result of its transform, and the median is taken over those.
 
 ## Values
 
-The signed `value` is always 32 bytes. Its meaning is defined by whoever designs the source:
+The signed `value` is always 32 bytes, and the source says what they mean:
 
-- Numeric sources should document their scale, for example `value / 10 ** 6`.
-- A value longer than 32 bytes is signed as its `keccak256` hash. The submitter can pass the preimage (up to 256 bytes) to `submit_attestation`, which checks it and marks the feed `Hash`. The preimage is not stored.
+- Numeric sources declare their scale in `output.decimals`; `value / 10 ** decimals` is the number.
+- For data that is not a number (a drand signature, a string, a concatenation of readings), use the `keccak256` output. The signed value is then the hash, and the gateway returns the bytes that were hashed (up to 1024) as `valuePreimage`. The submitter can pass a preimage of up to 256 bytes to `submit_attestation`, which checks it and marks the feed `Hash`. The preimage is not stored on chain, and the gateway keeps no copy, so keep the response if you need it.
 - Decode a value only after verifying the attestation or validating the `Feed` account address.
 
 ## Solana feed account

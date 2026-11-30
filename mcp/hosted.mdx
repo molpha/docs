@@ -47,7 +47,7 @@ No subscription and no sign-in: the payment is the authorization.
     `get_x402_status({ signaturesRequired, payer })` returns the round price, the payee (the protocol treasury) and your USDC balance.
   </Step>
   <Step title="Prepare">
-    `prepare_x402_round({ apiConfig, signaturesRequired, payer, chains, maxAge? })` returns an `unsignedTransaction` (a USDC transfer to the protocol treasury), a `summary` of the payment, and a `challenge`.
+    `prepare_x402_round({ source, signaturesRequired, payer, chains, maxAge? })` returns an `unsignedTransaction` (a USDC transfer to the protocol treasury), a `summary` of the payment, and a `challenge`.
   </Step>
   <Step title="Sign, don't send">
     Check the `summary` against your wallet's view of the transaction, then sign it as `payer`. Do **not** broadcast it: the gateway's facilitator co-signs, pays the network fee and submits it.
@@ -97,7 +97,7 @@ Subscription rounds are authorized by a sign-in session. Your wallet signs one S
     `complete_session({ challenge, signature })` returns a `sessionToken`, the `role` it carries and `expiresAt`.
   </Step>
   <Step title="Run rounds">
-    `execute_subscription_round({ sessionToken, apiConfig, signaturesRequired, chains })` returns the attestation and verifier arguments. Each call uses one round of the subscription's quota.
+    `execute_subscription_round({ sessionToken, source, signaturesRequired, chains })` returns the attestation and verifier arguments. Each call uses one round of the subscription's quota.
   </Step>
 </Steps>
 

@@ -141,14 +141,14 @@ paths:
         content: |
           Returns one provider: its documentation and terms links, the aggregation its feeds require, the provider routes the gateway acts on (`operations`), and its access flows. Each flow has its own host and a list of ready-made feeds.
 
-          Send a feed's `apiConfig` unchanged to an execute route. It carries no credential, and any change to it changes the `sourceId`.
+          Send a feed's `source` unchanged to an execute route. It carries no credential, and any change to it changes the `sourceId`.
 
           ### Flows
 
           | `kind` | Access to the provider | What the caller sends |
           | --- | --- | --- |
-          | `api_key` | The gateway holds the key (`credential.mode` is `sponsored`); the caller supplies none | The feed's `apiConfig`, with no key and no headers |
-          | `x402` | The caller pays the provider directly, one authorization per eligible node | The feed's `apiConfig`, then `sourcePayments` after the `402` quote |
+          | `api_key` | The gateway holds the key (`credential.mode` is `sponsored`); the caller supplies none | The feed's `source`, with no key and no headers |
+          | `x402` | The caller pays the provider directly, one authorization per eligible node | The feed's `source`, then `sourcePayments` after the `402` quote |
 
           The provider's own prices are in its x402 `catalogUrl` and in its own `402` response.
 
@@ -190,7 +190,7 @@ paths:
 
           Authenticate with a `RequestAuth` signature in the body or a sign-in session token in the `Authorization` header (sending both returns `400`). Both are described in the [Gateway API overview](/gateways/overview#authentication). The request example on this page uses `RequestAuth`. With a session token, send `Authorization: Bearer <token>` and leave `authSig` and `authTimestamp` out of the body.
 
-          - **No `sourceId` and no timestamp in the request.** The gateway derives the [source ID](/concepts/feeds#source-id) from `apiConfig` and stamps the round on the 100 ms grid ([round timing](/concepts/attestations#round-timing)).
+          - **No timestamp in the request, and `sourceId` is optional.** The gateway derives the [source ID](/concepts/feeds#source-id) from `source` (a `sourceId` you send is only checked against it: `400` on a mismatch) and stamps the round on the 100 ms grid ([round timing](/concepts/attestations#round-timing)).
           - **Duplicates.** A second request from the same consumer for the same source and quorum inside one tick returns `409` with nothing reserved. Retry after one tick with a fresh `authTimestamp`.
           - **No idempotency key.** A retry is a new round and uses another unit of quota.
           - **Capacity.** At capacity the gateway answers `503` with `Retry-After` before reading the body; a per-consumer limit answers `429`. Neither spends quota.
@@ -202,16 +202,17 @@ paths:
           | `authSig`, `authTimestamp` | Ed25519 signature by `consumerAuthority` over the RequestAuth digest; `authTimestamp` in unix seconds within `requestAuthWindowSeconds` of the gateway clock. Omit both with a session token. |
           | `signaturesRequired` | At least the protocol `min_signers`; at most the current node count (`400`) and the subscription's `max_signers` (`403`) |
           | `registryVersion` | Must equal the current on-chain registry version |
-          | `apiConfig.url` | `http` or `https` |
-          | `apiConfig.method` | `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS` |
-          | `apiConfig.aggregation` | Optional [tolerance mode](/concepts/feeds#exact-and-tolerance-mode): rule `median`, type `int256`, `maxAgeMs` > 0, `signaturesRequired` ≥ 3. `"mode": "exact"` is rejected. |
+          | `source` | A complete [source document](/concepts/feeds#source): every key present, every number a string, at most 8 KB canonical, 1 to 4 inputs. A violation is `400` and names the path and the rule |
+          | `source.inputs.*.read.url` | `http` or `https`, to a public host (the nodes refuse loopback and private addresses). The method is `GET` or `POST` |
+          | `source.inputs.*.chain` | A chain the gateway has enabled and the published list knows, with `finality` and `lagMs` (or `maxAgeMs` for Solana) inside that chain's bounds; see [Chain data sources](/concepts/chains) for the list and the bounds |
+          | `source.aggregation` | `null` for exact mode, or [tolerance mode](/concepts/feeds#exact-and-tolerance-mode): rule `median`, an `int256` output, `maxAgeMs` > 0, `signaturesRequired` ≥ 3 |
           | `encKeyBundle` | Optional encrypted secrets: one envelope per registry node; each selected node receives only its own |
 
           ### Paywalled sources and providers
 
           For a source that is itself x402-paywalled, set `x402Source`. The gateway answers `402` with the eligible nodes in `extensions.upstream` and an empty `accepts` (the round itself is covered by the subscription). Resend with one caller-signed authorization per eligible node in `sourcePayments`; they pay the source, never Molpha.
 
-          On an integrated provider's `api_key` host ([`GET /v1/providers`](/gateways/api/providers-list)), Molpha supplies the credential: use a route the provider lists, method `GET`, no headers, and the aggregation it requires. When the provider's call budget is spent the answer is `503` and no quota is used.
+          On an integrated provider's `api_key` host ([`GET /v1/providers`](/gateways/api/providers-list)), Molpha supplies the credential: use a route the provider lists, method `GET`, no headers or body, a single `http` input, and the aggregation it requires. When the provider's call budget is spent the answer is `503` and no quota is used.
       tags:
         - round
       requestBody:
@@ -228,12 +229,32 @@ paths:
               registryVersion: 42
               authTimestamp: 1700100000
               authSig: 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9ibyvq8CJ7qJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJqJq
-              apiConfig:
-                url: https://api.example.com/v1/price
-                method: GET
-                headers: {}
-                responseParser: $.data.price
-                valueTransform: multiply:1e6
+              source:
+                v: "1"
+                inputs:
+                  px:
+                    kind: http
+                    read:
+                      method: GET
+                      url: https://api.example.com/v1/price
+                      headers: {}
+                      body: null
+                    decode:
+                      format: json
+                      fields:
+                        price:
+                          path: $.data.price
+                transform:
+                  op: rescale
+                  args:
+                    - ref: px.price
+                  scale: "6"
+                  round: halfEven
+                assert: []
+                output:
+                  type: int256
+                  decimals: "6"
+                aggregation: null
       responses:
         "200":
           description: Signed payload ready for submission or verification
@@ -472,7 +493,7 @@ paths:
           - **Failures.** If the round reaches the nodes and fails, the payment is not settled but cannot be reused: sign a new one. An ambiguous settlement returns `503`; do not pay again automatically.
           - **Capacity.** At capacity the gateway answers `503` with `Retry-After` before reading the body, so the payment is neither verified nor reserved.
 
-          `apiConfig.aggregation` (tolerance mode), paywalled sources (`x402Source`, `sourcePayments`) and integrated providers work as on [`POST /v1/round/execute`](/gateways/api/round-execute). When a provider's call budget is spent the answer is `503`, the payment is not settled, and the same authorization can be reused.
+          `source.aggregation` (tolerance mode), paywalled sources (`x402Source`, `sourcePayments`) and integrated providers work as on [`POST /v1/round/execute`](/gateways/api/round-execute). When a provider's call budget is spent the answer is `503`, the payment is not settled, and the same authorization can be reused.
       tags:
         - x402
       parameters:
@@ -492,12 +513,32 @@ paths:
             example:
               signatures_required: 3
               registry_version: 42
-              apiConfig:
-                url: https://api.example.com/v1/price
-                method: GET
-                headers: {}
-                responseParser: $.data.price
-                valueTransform: multiply:1e6
+              source:
+                v: "1"
+                inputs:
+                  px:
+                    kind: http
+                    read:
+                      method: GET
+                      url: https://api.example.com/v1/price
+                      headers: {}
+                      body: null
+                    decode:
+                      format: json
+                      fields:
+                        price:
+                          path: $.data.price
+                transform:
+                  op: rescale
+                  args:
+                    - ref: px.price
+                  scale: "6"
+                  round: halfEven
+                assert: []
+                output:
+                  type: int256
+                  decimals: "6"
+                aggregation: null
       responses:
         "200":
           description: Signed aggregate; the payment is confirmed
@@ -639,77 +680,78 @@ components:
       scheme: bearer
       description: Session token from `POST /v1/session`, sent as `Authorization` `Bearer <token>`. Required for `DELETE /v1/session`. On `POST /v1/round/execute` it is optional and replaces RequestAuth (`authSig` and `authTimestamp` in the body).
   schemas:
-    AggregationNumeric:
+    SourceRequest:
       type: object
-      description: How observed decimals become the signed integer.
-      properties:
-        type:
-          type: string
-          enum:
-            - int256
-          example: int256
-        decimals:
-          type: integer
-          description: The signed value is scaled by `10^decimals`.
-          example: 8
-    AggregationRequest:
-      type: object
-      description: Median tolerance policy. Nodes fetch independently, exclude observations more than `maxDeviationBps` from the lower median, and sign the lower median of the surviving values as a signed int256. Requires a quorum of at least 3.
-      properties:
-        mode:
-          type: string
-          enum:
-            - tolerance
-          example: tolerance
-        rule:
-          type: string
-          enum:
-            - median
-          example: median
-        maxDeviationBps:
-          type: integer
-          description: Largest allowed deviation from the lower median, in basis points.
-          example: 50
-        maxAgeMs:
-          type: integer
-          minimum: 1
-          description: Largest allowed age of an observation, in milliseconds. Must be greater than 0.
-          example: 2000
-        numeric:
-          $ref: "#/components/schemas/AggregationNumeric"
-    ApiConfigRequest:
-      type: object
-      description: Off-chain HTTP API configuration. Its canonical hash is the source ID.
+      description: |-
+        A source document: what to read, how to turn it into a value, and how that value becomes the 32 signed bytes. Its source ID is the keccak256 of its canonical bytes (sorted keys, no whitespace, every number a string). Every key must be present; the TypeScript SDK fills the defaults. See [Sources and feeds](/concepts/feeds#source).
       required:
-        - url
-        - method
+        - v
+        - inputs
+        - transform
+        - assert
+        - output
+        - aggregation
       properties:
-        url:
+        v:
           type: string
-          description: Target API URL. Must use `http` or `https`.
-          example: https://api.example.com/v1/price
-        method:
-          type: string
-          description: "HTTP method. Required: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`. It is hashed into the source ID as sent."
-          example: GET
-        headers:
+          enum:
+            - "1"
+          description: The source format version.
+        inputs:
           type: object
-          description: Request headers. Use `{{secret.name}}` placeholders with `encKeyBundle` for private APIs.
+          description: 1 to 4 named inputs. `kind` is `http`, `evm`, `starknet` or `svm`; each has a `read` and a `decode` (the fields it yields).
           additionalProperties:
-            type: string
-          example: {}
-        responseParser:
-          type: string
-          description: JSONPath expression to extract the value from the API response.
-          example: $.data.price
-        valueTransform:
-          type: string
-          description: Optional post-parse transform (e.g. `multiply:1e6`).
-          example: multiply:1e6
+            type: object
+        transform:
+          type: object
+          description: A JSON expression (`op` with `args`, `ref`, `const`, `str`, `bytes`, `bool`) over the inputs' fields. It computes in exact decimals.
+        assert:
+          type: array
+          description: Up to 8 boolean expressions; a false one means no node signs.
+          items:
+            type: object
+        output:
+          type: object
+          description: How the result is encoded into the signed word.
+          required:
+            - type
+            - decimals
+          properties:
+            type:
+              type: string
+              enum:
+                - int256
+                - uint256
+                - bool
+                - bytes32
+                - string32
+                - keccak256
+            decimals:
+              type: string
+              nullable: true
+              description: The scale of an `int256` or `uint256` output, as a decimal string; `null` for the other types.
+              example: "8"
         aggregation:
-          allOf:
-            - $ref: "#/components/schemas/AggregationRequest"
-          description: Selects median tolerance mode. Omit it for exact mode. It is part of the source ID; `"mode":"exact"` is rejected.
+          type: object
+          nullable: true
+          description: "`null` for exact mode, or the median tolerance policy. Nodes fetch independently, exclude observations more than `maxDeviationBps` from the lower median, and sign the lower median of the surviving values. Requires an `int256` output and a quorum of at least 3."
+          properties:
+            mode:
+              type: string
+              enum:
+                - tolerance
+            rule:
+              type: string
+              enum:
+                - median
+            maxDeviationBps:
+              type: string
+              description: Largest allowed deviation from the lower median, in basis points, as a decimal string.
+              example: "50"
+            maxAgeMs:
+              type: string
+              description: Largest allowed age of an observation, in milliseconds, as a decimal string greater than 0.
+              example: "2000"
     AttestationResponse:
       type: object
       description: Successful round response, shared by `POST /v1/round/execute` and `POST /v1/x402/execute`. The attestation payload and Schnorr signature are what verifiers consume.
@@ -758,31 +800,28 @@ components:
                   description: 32-byte big-endian bitmap of participating signers (hex).
         value:
           type: string
-          description: Decimal rendering of `payload.value` (trailing zeros trimmed).
+          description: "`payload.value` rendered by the source's output type: a scaled integer with trailing zeros trimmed, a bool, text, or hex. Not signed."
           example: "42150125000000"
         fresh:
           type: boolean
           example: true
-        configHash:
+        valuePreimage:
           type: string
-          description: API-config commitment echoed from the node round (currently equal to `sourceId`).
-        aggregation:
-          allOf:
-            - $ref: "#/components/schemas/AggregationRequest"
-          description: Echo of the request's median-tolerance policy; present only in tolerance mode.
+          description: Present only for a source with a `keccak256` output. The `0x`-prefixed bytes (at most 1024) whose keccak256 is `payload.value`. The gateway keeps no copy, so this response is the only one; the SDK passes it as `raw_value` when submitting to Solana.
+          example: "0x68656c6c6f"
     EncKeyBundleRequest:
       type: object
-      description: End-to-end encryption envelope for private API configs. Omit for plaintext configs.
+      description: End-to-end encryption envelope for private sources. Omit for public sources.
       properties:
         ephemeralPub:
           type: string
-          description: Ephemeral public key used to encrypt the config (hex).
+          description: Ephemeral public key used to encrypt the source (hex).
         nonceSym:
           type: string
           description: Symmetric encryption nonce (12 bytes, hex).
         ciphertext:
           type: string
-          description: Encrypted API configuration payload (hex).
+          description: The encrypted source, with its `{{secret.NAME}}` placeholders filled in (hex).
         envelopes:
           type: object
           description: Per-node encrypted key envelopes. Keys are decimal node indices as strings; values are hex. Send one for every node in the registry; the gateway forwards each selected node only its own.
@@ -801,7 +840,7 @@ components:
       required:
         - signaturesRequired
         - registryVersion
-        - apiConfig
+        - source
       properties:
         subscriptionOwner:
           type: string
@@ -824,18 +863,21 @@ components:
           description: |-
             Ed25519 signature (64 bytes, base58 or `0x` hex) by `consumerAuthority` over
             `keccak256("MOLPHA_REQAUTH_V1" || program_id || gateway_pda || source_id || u8(signaturesRequired) || u64_le(authTimestamp))`,
-            where `source_id` is the canonical apiConfig hash. It only authorizes the request; it is not part of the round.
+            where `source_id` is the keccak256 of the canonical source. It only authorizes the request; it is not part of the round.
             Omit it, and `authTimestamp`, when sending a session bearer token.
         authTimestamp:
           type: integer
           description: Unix time in SECONDS at which `authSig` was signed. Must be within `requestAuthWindowSeconds` (from `GET /v1/info`) of the gateway clock, in either direction. Unrelated to the round's millisecond `timestamp`, which the gateway assigns.
           example: 1700100000
-        apiConfig:
-          $ref: "#/components/schemas/ApiConfigRequest"
+        source:
+          $ref: "#/components/schemas/SourceRequest"
+        sourceId:
+          type: string
+          description: Optional cross-check. If present it must equal the keccak256 of the canonical `source` (`400`, canonicalization mismatch, otherwise).
         encKeyBundle:
           allOf:
             - $ref: "#/components/schemas/EncKeyBundleRequest"
-          description: Optional encryption envelope. Send `null` or omit for plaintext configs.
+          description: Optional encryption envelope. Send `null` or omit for public sources.
         sourcePayments:
           type: array
           description: Base64 x402 payloads for a paywalled API source, one per node in the round's eligible set. They pay the source, never Molpha.
@@ -1086,7 +1128,7 @@ components:
             $ref: "#/components/schemas/ProviderFlow"
     ProviderFeed:
       type: object
-      description: A ready-made source. Send `apiConfig` as given; any change changes the `sourceId`.
+      description: A ready-made source. Send `source` as given; any change changes the `sourceId`.
       properties:
         id:
           type: string
@@ -1102,9 +1144,9 @@ components:
           example: BTCUSD
         sourceId:
           type: string
-          description: Hex keccak256 of the canonical `apiConfig`.
-        apiConfig:
-          $ref: "#/components/schemas/ApiConfigRequest"
+          description: Hex keccak256 of the canonical `source`.
+        source:
+          $ref: "#/components/schemas/SourceRequest"
     ProviderFlow:
       type: object
       description: One way to access the provider.
@@ -1405,7 +1447,7 @@ components:
       required:
         - signatures_required
         - registry_version
-        - apiConfig
+        - source
       properties:
         signatures_required:
           type: integer
@@ -1415,8 +1457,11 @@ components:
           type: integer
           description: Active on-chain registry version. Must match the current version.
           example: 42
-        apiConfig:
-          $ref: "#/components/schemas/ApiConfigRequest"
+        source:
+          $ref: "#/components/schemas/SourceRequest"
+        sourceId:
+          type: string
+          description: Optional cross-check. If present it must equal the keccak256 of the canonical `source` (`400` otherwise).
         encKeyBundle:
           $ref: "#/components/schemas/EncKeyBundleRequest"
         sourcePayments:
