@@ -158,8 +158,8 @@ Daily caps are per process and reset on restart. For a hard limit, also set a po
 | `MOLPHA_DRY_RUN` | `false` | Lock all writes to previews |
 | `MOLPHA_SOURCE_PAYER_KEY` | — | EVM key that pays paywalled sources. Never printed or returned. |
 | `MOLPHA_SOURCE_PAYMENT_NETWORKS` | — | CAIP-2 networks a source may be paid on, e.g. `eip155:84532`. Empty keeps source payment off. |
-| `MOLPHA_DATA_URL` | `https://data.molpha.io` | The Molpha Data service the data tools read. See [Molpha Data tools](/mcp/tools#molpha-data-tools). |
-| `MOLPHA_DATA_API_KEY` | — | Optional Molpha Data key (sent as `X-API-Key`) for its keyed rate tier. Never printed or returned. |
+| `MOLPHA_DATA_URL` | the first gateway's `/v1/data` | Molpha Data's base URL: catalog, derive and dry-run. See [Molpha Data tools](/mcp/tools#molpha-data-tools). |
+| `MOLPHA_DATA_API_KEY` | — | Optional client key, sent as `X-API-Key`. The public gateway does not use one. Never printed or returned. |
 
 Signer variables are in the [signer table](#set-up). Paying paywalled sources is covered in the [tool reference](/mcp/tools#providers-and-paid-sources).
 

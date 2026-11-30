@@ -42,19 +42,19 @@ A source's format is described in [sources](/concepts/sources). Every key must b
 
 ## Molpha Data tools
 
-[Molpha Data](/data/overview) templates turn a few parameters (a chain, a pool, a token) into a complete source. The read tools return the Molpha Data service's own unsigned read: the value, the full `source` it read and its read context. Each source the service returns is re-hashed and refused when it does not match its `sourceId`. Decide with an unsigned value; settle only with a signed one.
+[Molpha Data](/data/overview) templates turn a few parameters (a chain, a pool, a token) into a complete source. The tools use the gateway's Molpha Data routes (`MOLPHA_DATA_URL`, by default the first gateway's `/v1/data`). Molpha Data gives no unsigned value, so the read tools return the derived `source`, its `sourceId`, and a dry-run: whether the nodes could produce the value now, per input. Each source the gateway returns is re-hashed and refused when it does not match its `sourceId`. The value itself only comes from a signed round.
 
-| Tool | Template | Value |
+| Tool | Template | Value it would sign |
 | --- | --- | --- |
-| `list_data_templates` | — | The catalog, with each template's parameters and tool name. Filters: `chain`, `class`. Falls back to this release's snapshot of the catalog when the service does not answer (`from: "snapshot"`). |
-| `read_data` | any | A template by id (`template`, `params`) or a raw `source`, unsigned |
+| `list_data_templates` | — | The gateway's catalog, with each template's parameters and tool name. Filters: `chain`, `class`. Falls back to this release's snapshot of the catalog when the gateway does not answer (`from: "snapshot"`). |
+| `read_data` | any | A template by id (`template`, `params`) or a raw `source`: the derived source and its dry-run |
 | `get_balance` | `account.balance@1` | A wallet's native or token balance |
 | `get_chain_head` | `chain.head@1` | The block or slot a source of this chain and finality reads at |
 | `get_curve_oracle_price` | `curve.priceOracle@1` | A Curve pool's EMA price oracle |
-| `get_pool_price` | `dex.pool.price@1` | A concentrated-liquidity pool's spot price |
+| `get_pool_price` | `dex.pool.price@2` | A pool's spot price (concentrated-liquidity, DLMM or v2-style) |
 | `get_pool_reserve` | `dex.pool.reserves@1` | One side of a pool's reserves |
 | `get_pool_snapshot` | `dex.pool.snapshot@1` | A pool's state (price, tick, liquidity, fee) under one signature |
-| `get_pool_twap` | `dex.pool.twap@1` | Mean tick over a window, from the pool's own oracle |
+| `get_pool_twap` | `dex.pool.twap@2` | Mean tick over a window, from the pool's own oracle |
 | `get_vault_share_price` | `erc4626.sharePrice@1` | Assets per ERC-4626 vault share |
 | `get_storage_slot` | `evm.storage@1` | One storage slot of a contract at the pinned block |
 | `get_aave_reserve` | `lending.aave.reserve@1` | An Aave v3 or Spark reserve's rate or index |
@@ -70,17 +70,17 @@ A source's format is described in [sources](/concepts/sources). Every key must b
 | `get_token_snapshot` | `token.snapshot@1` | A token's supply and decimals (or a whole SPL mint) under one signature |
 | `get_token_supply` | `token.supply@1` | A token's total supply |
 
-Each template tool takes that template's parameters as its inputs; `list_data_templates` describes them. The tool set is fixed per release from a snapshot of the catalog, so a new template becomes a tool with a new MCP release; `read_data` reads any template by id.
+Each template tool takes that template's parameters as its inputs; `list_data_templates` describes them. The tool set is fixed per release from a snapshot of the catalog, so a new template becomes a tool with a new MCP release; `read_data` takes any template of the live catalog by id (54 on gateway.molpha.io).
 
 To sign a template:
 
-- **Local server with a signer:** `execute_data_round` takes the same `template` and `params` (or a `source`), plus `payment` (`subscription`, the default, or `x402`), `signaturesRequired` (default 3), `chains`, `autoSubmit`, `maxAge` and `dryRun`. The service derives the source, the server re-hashes it, and the round runs through `execute_subscription_round` or `execute_x402_round`, under their dry-run lock, caps and treasury checks. `round` in the result is that tool's output.
+- **Local server with a signer:** `execute_data_round` takes the same `template` and `params` (or a `source`), plus `payment` (`subscription`, the default, or `x402`), `signaturesRequired` (default 3), `chains`, `autoSubmit`, `maxAge` and `dryRun`. The gateway derives the source, the server re-hashes it, and the round runs through `execute_subscription_round` or `execute_x402_round`, under their dry-run lock, caps and treasury checks. `round` in the result is that tool's output.
 - **Hosted server, or a local server without a signer:** take a read tool's `source` and pass it unchanged to a round tool.
 
 Signed values are signed by testnet nodes that read mainnet chains.
 
 <Note>
-The data tools call a standalone Molpha Data service at `MOLPHA_DATA_URL` (default `https://data.molpha.io`), which is not deployed. Until it is, the read tools and `execute_data_round` fail, and `list_data_templates` without a `chain` filter answers from its snapshot. The gateway serves the templates under `/v1/data` with a different API: to sign a template now, fetch its source from `GET /v1/data/<template>/source` (see [Molpha Data](/data/overview)), check it with `derive_source_id`, and pass it to a round tool.
+This is `@molpha/mcp` 0.2.0. Earlier builds called a standalone Molpha Data service (`data.molpha.io`) that is not deployed, so their data tools fail; upgrade, or fetch a template's source from the gateway's `GET /v1/data/<template>/source` (see [Molpha Data](/data/overview)) and pass it to a round tool.
 </Note>
 
 ## Round tools

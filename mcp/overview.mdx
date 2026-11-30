@@ -38,7 +38,7 @@ Both run the same server code and return the same signed artifacts.
 | `get_x402_status` | x402 price quote, payee and the payer's USDC balance | ✓ | ✓ |
 | `list_providers`, `get_provider`, `quote_source_payment` | Integrated data providers and paywalled sources | ✓ | ✓ |
 | `build_verifier_calldata` | EVM or Starknet `verify()` arguments (builds calldata only; verifies nothing) | ✓ | ✓ |
-| `list_data_templates`, `read_data` and 21 template tools | [Molpha Data](/data/overview): unsigned on-chain reads with the source they read. Need the Molpha Data service; see [the note](/mcp/tools#molpha-data-tools). | ✓ | ✓ |
+| `list_data_templates`, `read_data` and 21 template tools | [Molpha Data](/data/overview): a template's source, its `sourceId` and a dry-run on the nodes; the value comes signed from a round. See [Molpha Data tools](/mcp/tools#molpha-data-tools). | ✓ | ✓ |
 | `execute_subscription_round` | Round paid from a subscription | after sign-in | ✓ |
 | `execute_x402_round` | Round paid per request with x402 | after `prepare_x402_round` | ✓ |
 | `submit_attestation` | Write an attestation to Solana | as `prepare_submit_attestation` + `send_signed_transaction` | ✓ |
