@@ -1,10 +1,10 @@
 ---
 title: "SDK reference"
 sidebarTitle: "Reference"
-description: "Exported classes, types, helpers, constants and errors of @molpha/sdk 0.3.0, grouped by area."
+description: "Exported classes, types, helpers, constants and errors of @molpha/sdk 0.4.0, grouped by area."
 ---
 
-The public exports of `@molpha/sdk` `0.3.0`, grouped by area. For usage, see the [SDK overview](/sdk/overview) and the [gateway client](/sdk/gateway-api). Hex strings are lowercase. `ParsedSource.idHex`, `deriveSourceIdHex`, `roundId` and `valuePreimage` carry a `0x` prefix; `payload.sourceId` does not (`source.idHex === "0x" + result.payload.sourceId`). Everything here is exported from the root entry; the [entry points](/sdk/overview#entry-points) table says which subsets the browser-safe entries carry.
+The public exports of `@molpha/sdk` `0.4.0`, grouped by area. For usage, see the [SDK overview](/sdk/overview) and the [gateway client](/sdk/gateway-api). Hex strings are lowercase. `ParsedSource.idHex`, `deriveSourceIdHex`, `roundId` and `valuePreimage` carry a `0x` prefix; `payload.sourceId` does not (`source.idHex === "0x" + result.payload.sourceId`). Everything here is exported from the root entry; the [entry points](/sdk/overview#entry-points) table says which subsets the browser-safe entries carry.
 
 ## Clients
 
@@ -515,19 +515,27 @@ Types and functions behind [`sourcePayment`](/sdk/gateway-api#paywalled-api-sour
 
 ## Molpha Data client
 
-Exported from `@molpha/sdk/data` only. The client calls a standalone Molpha Data service (`https://data.molpha.io`) that is not deployed; use the gateway's `/v1/data` routes instead, as in [Molpha Data](/sdk/overview#molpha-data).
+Exported from `@molpha/sdk/data` only (no Anchor). The client calls the gateway's [Molpha Data](/data/overview) routes under `/v1/data`. It re-hashes every source the gateway returns and throws `DataIntegrityError` if one does not hash to its `sourceId`. A signed value is checked to be for that source and the quorum asked for, and its value is rendered from the signed bytes. The aggregate signature is not checked: a verifier is the authority.
 
 | Export | Purpose |
 |---|---|
-| `MolphaDataClient({ baseUrl?, apiKey?, fetch? })` | Methods: `chains()`, `catalog({ chain?, class? })`, `template(id)`, `derive(request)`, `read(request)`, `readSigned(request, auth, opts?)`, `batch(items, opts?)`, `snapshot(request, opts?)`, `verify(envelope, opts?)`. `apiKey` is sent as `X-API-Key`. |
-| `DataRequest` | `{ template, params? }` or `{ source }`. |
-| `SignedReadAuth` | `{ bearer }` (a gateway session), `{ requestAuth: { consumerAuthority, subscriptionOwner?, authSig, authTimestamp } }`, `{ payment }` (an x402 payment header) or `{ x402: true }` (fails with the 402 quote). |
-| `checkEnvelope(envelope)` | Re-hash the envelope's source and check its attestation and calldata; returns the parsed source. |
-| `toAttestation(envelope)` | The SDK `Attestation` of a signed envelope, for `submitAttestation`. |
-| `decodePayload(layout, payload)` | Decode a snapshot payload with its published layout. |
+| `MolphaDataClient({ baseUrl?, fetch? })` | `baseUrl` defaults to `MOLPHA_DATA_URL`. Methods below. |
+| `chains(signal?)` | `{ chains: DataChain[], defaultProfile }`: the chains templates may read on this gateway (`GET /v1/data/chains`). |
+| `catalog({ chain?, class? }?, signal?)` | `Template[]` (`GET /v1/data/catalog`). |
+| `template(id, signal?)` | One template, by ID with or without its version (`GET /v1/data/catalog/{id}`). |
+| `derive(request, signal?)` | `DerivedSource`: `sourceId`, `source`, `canonical`, `mode`, `template`, `params`, `chain`, `facts`, `layout`, and `parsed` (the source parsed and re-hashed here, for `requestSignedData`). Nothing is signed (`POST /v1/data/derive`). |
+| `dryRun(request, signal?)` | `DryRun`: the `DerivedSource` plus `dryRun: { status, inputs, error? }`, from one unsigned run on a node. Reports where a source stops, never its value (`POST /v1/data/dry-run`). |
+| `readSigned(request, auth, { signatures?, signal? }?)` | A template's signed value from its own route (`GET /v1/data/<id>`): `{ derived, attestation, paymentReceipt? }`. `signatures` defaults to `DEFAULT_DATA_SIGNATURES` (`3`). |
+| `DataRequest` | `{ template, params? }` or `{ source }`. `readSigned` takes a template only (`TemplateRequest`). |
+| `SignedReadAuth` | `{ bearer }` (a gateway [session](/gateways/api/session-create)), `{ payment }` (an x402 `PAYMENT-SIGNATURE`) or `{ x402: true }` (fails with the 402 quote as a `MolphaDataError`). RequestAuth is not accepted on this route: send `derived.parsed` to `MolphaSDK.requestSignedData` instead. |
+| `templateValuePath(template)` | A template's signed value route: `/v1/data/` and its ID with dots as slashes, no version. |
+| `decodePayload(layout, payload)` | Decode a snapshot's fields from `Attestation.valuePreimage` with `DerivedSource.layout`. |
 | `requestAuthDigest({ programId, gatewayPda, sourceId, signatures, authTimestamp })` | The RequestAuth digest, with base58 addresses. |
-| `MOLPHA_DATA_URL` | `"https://data.molpha.io"`, the default `baseUrl`. |
-| Errors | `MolphaDataError` (the service refused; `status`, `code` and `detail`), `DataIntegrityError` (a returned source, attestation or calldata did not check out). |
+| `MOLPHA_DATA_URL` | The build's gateway: `"https://gateway.molpha.io"` in `latest`. |
+| `DEFAULT_DATA_SIGNATURES` | `3`. |
+| Errors | `MolphaDataError` (the gateway refused; `status`, `code` and `detail`: `stage`, `input`, `retryAfter`, and for a 402 `paymentRequired` and `body`), `DataIntegrityError` (a returned source or attestation did not check out: never use the value). |
+
+`0.4.0` removed `read`, `batch`, `snapshot`, `verify`, `checkEnvelope`, `toAttestation` and the `apiKey` option: see [Upgrading from 0.3](/sdk/overview#upgrading-from-0-3).
 
 ## Solana addresses
 
@@ -560,7 +568,7 @@ Each helper takes the program ID last (`MOLPHA_PROGRAM_ID` for the default deplo
 
 ## Constants
 
-| Constant | Value in `0.3.0` (`latest`) |
+| Constant | Value in `0.4.0` (`latest`) |
 |---|---|
 | `DEFAULT_GATEWAY_ENDPOINT` | `"https://gateway.molpha.io/"` |
 | `MOLPHA_PROGRAM_ID`, `MOLPHA_PROGRAM_ADDRESS` | `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` |

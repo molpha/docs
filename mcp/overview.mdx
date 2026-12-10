@@ -4,7 +4,7 @@ sidebarTitle: "Overview"
 description: "Give AI agents typed tools for reading on-chain data, building and checking sources, and requesting, paying for and publishing threshold-signed data."
 ---
 
-The Molpha MCP server (`@molpha/mcp` `0.2.0`) lets an AI agent derive source IDs, check sources and policies, read on-chain data, run signing rounds, pay for them, publish results to Solana and build verifier calls for EVM and Starknet, all as structured tools instead of prompt glue. It speaks the [Model Context Protocol](https://modelcontextprotocol.io/) and works with Claude, Cursor, VS Code, Codex and other MCP clients.
+The Molpha MCP server (`@molpha/mcp` `0.3.0`) lets an AI agent derive source IDs, check sources and policies, read on-chain data, run signing rounds, pay for them, publish results to Solana and build verifier calls for EVM and Starknet, all as structured tools instead of prompt glue. It speaks the [Model Context Protocol](https://modelcontextprotocol.io/) and works with Claude, Cursor, VS Code, Codex and other MCP clients.
 
 It is built on [`@molpha/sdk`](/sdk/overview) `0.3.0` and uses its defaults: the gateway `https://gateway.molpha.io` and the Solana devnet program `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB`. Treat it as testnet software.
 
@@ -12,7 +12,7 @@ It is built on [`@molpha/sdk`](/sdk/overview) `0.3.0` and uses its defaults: the
 
 |  | [Hosted: `mcp.molpha.io`](/mcp/hosted) | [Local: stdio](/mcp/local) |
 | --- | --- | --- |
-| Install | Nothing. Add the URL to your client. | `npx -y @molpha/mcp@0.2.0`, Node.js 24 or later |
+| Install | Nothing. Add the URL to your client. | `npx -y @molpha/mcp@0.3.0`, Node.js 24 or later |
 | Who signs | Your own wallet. The server holds no key. | A signer the server holds: local keypair, Privy or Turnkey |
 | Subscription rounds | Sign in with your wallet (SIWX), then run rounds | One call |
 | x402 rounds | Prepare, sign the USDC transfer, execute | One call |

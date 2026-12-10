@@ -4,7 +4,7 @@ sidebarTitle: "Local (stdio)"
 description: "Run the Molpha MCP server on your machine with its own signer, a dry-run lock and spending caps."
 ---
 
-The local server runs next to your MCP client over stdio and holds a signer, so one tool call runs a round, pays for it or publishes to Solana. Use it for unattended agents and for private API sources. It needs **Node.js 24 or later** and nothing to clone or build. The examples pin `@molpha/mcp@0.2.0`, the release these docs describe.
+The local server runs next to your MCP client over stdio and holds a signer, so one tool call runs a round, pays for it or publishes to Solana. Use it for unattended agents and for private API sources. It needs **Node.js 24 or later** and nothing to clone or build. The examples pin `@molpha/mcp@0.3.0`, the release these docs describe.
 
 ## Run levels
 
@@ -25,7 +25,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
     No wallet needed:
 
     ```sh
-    claude mcp add molpha -- npx -y @molpha/mcp@0.2.0 --read-only
+    claude mcp add molpha -- npx -y @molpha/mcp@0.3.0 --read-only
     ```
   </Step>
 
@@ -45,7 +45,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
     Run the doctor from the folder that holds `.env`:
 
     ```sh
-    npx -y @molpha/mcp@0.2.0 doctor
+    npx -y @molpha/mcp@0.3.0 doctor
     ```
 
     It checks the signer, wallet, Solana RPC and gateway, then prints a ready-to-paste config for each client with secrets left as placeholders. If your settings came from an env file, the printed config points at that file instead of copying its values.
@@ -58,7 +58,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
       -e SIGNER_BACKEND=memory \
       -e OWNER_KEYPAIR=/absolute/path/to/devnet-keypair.json \
       -e MOLPHA_DRY_RUN=true \
-      -- npx -y @molpha/mcp@0.2.0
+      -- npx -y @molpha/mcp@0.3.0
     ```
 
     ```json Cursor (.cursor/mcp.json)
@@ -66,7 +66,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
       "mcpServers": {
         "molpha": {
           "command": "npx",
-          "args": ["-y", "@molpha/mcp@0.2.0"],
+          "args": ["-y", "@molpha/mcp@0.3.0"],
           "env": {
             "SIGNER_BACKEND": "memory",
             "OWNER_KEYPAIR": "/absolute/path/to/devnet-keypair.json",
@@ -83,7 +83,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
         "molpha": {
           "type": "stdio",
           "command": "npx",
-          "args": ["-y", "@molpha/mcp@0.2.0"],
+          "args": ["-y", "@molpha/mcp@0.3.0"],
           "env": {
             "SIGNER_BACKEND": "memory",
             "OWNER_KEYPAIR": "/absolute/path/to/devnet-keypair.json",
@@ -97,7 +97,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
     ```toml Codex (~/.codex/config.toml)
     [mcp_servers.molpha]
     command = "npx"
-    args = ["-y", "@molpha/mcp@0.2.0"]
+    args = ["-y", "@molpha/mcp@0.3.0"]
 
     [mcp_servers.molpha.env]
     SIGNER_BACKEND = "memory"
@@ -116,7 +116,7 @@ An explicit `SIGNER_BACKEND` with missing credentials is an error, never a silen
     - **A subscription** is created once from the CLI, because subscribing debits USDC. Preview it, then run it without `--dry-run`:
 
       ```sh
-      npx -y @molpha/mcp@0.2.0 provision subscribe --plan Basic --max-price-usdc 20000000 --dry-run
+      npx -y @molpha/mcp@0.3.0 provision subscribe --plan Basic --max-price-usdc 20000000 --dry-run
       ```
 
       `--max-price-usdc` is a cap in USDC base units (6 decimals); the Basic plan costs 20 USDC on the current deployment. Use `provision extend` to extend a subscription. See [subscriptions](/access-models/subscriptions).
