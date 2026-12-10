@@ -1,7 +1,7 @@
 ---
 title: "MCP tool reference"
 sidebarTitle: "Tool reference"
-description: "Every tool of the Molpha MCP server 0.2.0: inputs, outputs, Molpha Data tools, providers, paid sources and error codes."
+description: "Every tool of the Molpha MCP server 0.3.0: inputs, outputs, Molpha Data tools, providers, paid sources and error codes."
 ---
 
 Every tool declares an `outputSchema`, returns `structuredContent` (with the same JSON in a text block), and carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so clients can decide what needs confirmation. If a result ever fails its own schema, the tool still returns it in full, flagged as an error, so a paid round's signed artifact is never dropped.
@@ -30,7 +30,7 @@ Offered by every server. None of them signs or spends.
 | `get_latest_value` | `sourceId` or `source`, `signaturesRequired`, `submitter` | The latest stored value of a feed; with `source`, rendered by its declared output. |
 | `describe_access` | `address`, `owner?` | `role` (`owner`, `delegate`, `none`), plan and delegate limits, and whether the wallet can request rounds |
 | `get_x402_status` | `signaturesRequired?`, `payer` | Next round price (default quorum: the protocol minimum), payee (the protocol treasury), pending tickets, the payer's USDC balance and remaining daily budget |
-| `build_verifier_calldata` | `attestation` (from a round result), `chain`, `maxAge?`, `includeAbi?` | EVM or Starknet verifier address and `verify()` arguments. Calldata only: it verifies nothing. |
+| `build_verifier_calldata` | `attestation` (from a round result), `chain`, `maxAge?`, `includeAbi?` | EVM or Starknet verifier address and `verify()` arguments. `maxAge` defaults to `3600` seconds; `0` turns the freshness check off, and the `note` says which applied. Calldata only: it verifies nothing. |
 | `list_providers` | — | The data providers the gateway integrates and the flows it serves for each |
 | `get_provider` | `provider`, `flow?`, `feed?` | One provider's flows, required aggregation, disclosure and ready-made feeds, each with a complete `source` and `sourceId` |
 | `quote_source_payment` | `source`, `signaturesRequired` | One unpaid request to a paywalled source: price per fetch, network, payee, the nodes that may fetch, the worst case, and whether this server would pay it |
@@ -93,7 +93,7 @@ The data tools call a standalone Molpha Data service at `MOLPHA_DATA_URL` (defau
 | `signaturesRequired` | Quorum. Pass at least `3`, the network minimum. The schema default of `1` is rejected by the gateway. A tolerance source needs at least 3. |
 | `chains` | Required. One or more of `evm`, `starknet`, `solana`: the chains to build verifier arguments for. |
 | `sourceId` | Optional guard: the round is refused unless `source` derives to this value. |
-| `maxAge` | Optional freshness window in seconds, used in the verifier arguments. Omitted or `0` means no freshness check, and the tool says so. |
+| `maxAge` | Optional freshness window in seconds, used in the EVM and Starknet verifier arguments. Omitted, it is `3600` (one hour), so an older attestation fails with `STALE`. An explicit `0` turns the freshness check off, and the tool says so. |
 | `autoSubmit` | Local only. Also submit to Solana; requires `"solana"` in `chains`. |
 | `dryRun` | Local only. Preview without signing, paying or submitting. |
 
@@ -165,7 +165,7 @@ Describe provider values as attested provider quotes: Molpha attests what the en
 | `subscription_inactive` | The signer's subscription is missing or expired | Check `describe_access`, or use x402 |
 | `authentication_required` | The operation needs a signer or a session | Configure a signer, or sign in with `begin_session` |
 | `submitter_required` | A hosted read needs a wallet address | Pass `submitter` or `payer` |
-| `missing_config`, `invalid_config` | Server configuration is incomplete or invalid | Run `npx -y @molpha/mcp@0.2.0 doctor` |
+| `missing_config`, `invalid_config` | Server configuration is incomplete or invalid | Run `npx -y @molpha/mcp@0.3.0 doctor` |
 | `invalid_data_request` | Molpha Data refused a template's parameters (`details.serviceCode`) | Check them with `list_data_templates` |
 | `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again; set `MOLPHA_DATA_API_KEY` for the keyed tier |
 | `internal_error` | Any other failure, such as a network error | Read state before retrying a write |

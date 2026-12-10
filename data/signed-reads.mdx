@@ -97,10 +97,11 @@ const { signature, feed } = await sdk.solana.submitAttestation(result);
 Without the SDK, post the source with RequestAuth (`authSig`, `authTimestamp`, `consumerAuthority`,
 `subscriptionOwner`, `signaturesRequired`, `registryVersion`) to [`POST /v1/round/execute`](/gateways/api/round-execute).
 
-<Warning>
-  The `@molpha/sdk/data` entry (`MolphaDataClient`) in `@molpha/sdk` 0.3.0 was written for a standalone Molpha Data
-  service at `data.molpha.io`, which is not deployed. Use the gateway routes on this page.
-</Warning>
+<Note>
+  From `@molpha/sdk` 0.4.0, `MolphaDataClient` (`@molpha/sdk/data`) calls these routes: `derive`, `dryRun`, and
+  `readSigned` for a template's signed value with a session or x402. See [SDK: Molpha Data](/sdk/overview#molpha-data).
+  In 0.3.0 it called a `data.molpha.io` service that was never deployed.
+</Note>
 
 ## The response
 

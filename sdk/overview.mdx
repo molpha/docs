@@ -1,7 +1,7 @@
 ---
 title: "SDK overview"
 sidebarTitle: "Overview"
-description: "Install @molpha/sdk 0.3.0, pick a deployment profile, initialize MolphaSDK and find the method you need."
+description: "Install @molpha/sdk 0.4.0, pick a deployment profile, initialize MolphaSDK and find the method you need."
 ---
 
 [`@molpha/sdk`](https://www.npmjs.com/package/@molpha/sdk) is the TypeScript client for Molpha. It runs in Node.js and in the browser. This page covers installation, deployment profiles, initialization and the main methods; for an end-to-end walkthrough, start with the [backend quickstart](/quickstarts/backend).
@@ -19,7 +19,7 @@ The SDK has four parts:
 npm install @molpha/sdk @anchor-lang/core bn.js
 ```
 
-- `0.3.0` is the npm `latest` release. It requires Node.js `>=20.19.0`, is ESM-only and is marked `"sideEffects": false`.
+- `0.4.0` is the npm `latest` release. It requires Node.js `>=20.19.0`, is ESM-only and is marked `"sideEffects": false`.
 - `@anchor-lang/core` (`^1.2.1`) and `bn.js` are optional peer dependencies. The root entry (`@molpha/sdk`) loads them, because it contains the Solana client. The `core`, `evm`, `starknet` and `data` entry points do not need them. You do not need `@solana/web3.js`, `@coral-xyz/anchor` or `@solana/spl-token`.
 
 ### Entry points
@@ -30,7 +30,7 @@ npm install @molpha/sdk @anchor-lang/core bn.js
 | `@molpha/sdk/core` | Sources, message hash, round ID, selection, timestamps, verify codes | No |
 | `@molpha/sdk/evm` | EVM verifier arguments, calldata, result parser, ABI, EIP-3009 helpers for paywalled sources | No |
 | `@molpha/sdk/starknet` | Starknet verifier arguments, calldata, result parser, addresses | No |
-| `@molpha/sdk/data` | `MolphaDataClient` and envelope checks for [Molpha Data](#molpha-data) | No |
+| `@molpha/sdk/data` | `MolphaDataClient`, the gateway's [Molpha Data](#molpha-data) routes: catalog, derive, dry-run and a template's signed value | No |
 | `@molpha/sdk/utils` | `walletFromKeypairFile`, `loadKeypair`, `KeypairWallet`, `Wallet`. Node.js only (reads files). | Yes |
 
 The `core`, `evm`, `starknet` and `data` entry points depend only on `@noble/*`, so a browser app can hash, encode verifier calls and read results without bundling Anchor.
@@ -41,7 +41,7 @@ Defaults are fixed when the package is built, from one of two profiles. The npm 
 
 | npm tag | Profile | Default gateway | Solana program | EVM verifier | Starknet Sepolia verifier |
 |---|---|---|---|---|---|
-| `latest` (`0.3.0`) | `stable` | `https://gateway.molpha.io/` | `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` | `0x0134f5bf69aac953b62b3589f87f771c723f310c3c367af7cf1c86b048b764b4` |
+| `latest` (`0.4.0`) | `stable` | `https://gateway.molpha.io/` | `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB` | `0xae75409cb23EB85023d23A7AE37B322e53B9d485` | `0x0134f5bf69aac953b62b3589f87f771c723f310c3c367af7cf1c86b048b764b4` |
 | `dev` | `dev` | `https://dev-gateway.molpha.io/` | `dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe` | Falls back to the stable address | Falls back to the stable address |
 
 Both programs run on Solana devnet. The `dev` tag is a pre-release channel and can change without notice; install it with `npm install @molpha/sdk@dev`. `MOLPHA_SDK_PROFILE` reports which profile a build carries, and `MOLPHA_DEV_VERIFIERS_PROVISIONAL` is `true` when a `dev` build fell back to the stable verifier addresses.
@@ -140,7 +140,27 @@ The `as MolphaWallet` assertion is needed because the Anchor `Wallet` type decla
 
 ## Molpha Data
 
-[Molpha Data](/data/overview) templates are served by the gateway under `/v1/data`. To sign one with the SDK, fetch the template's source from the gateway, re-hash it, and run it like any other source:
+[Molpha Data](/data/overview) templates are served by the gateway under `/v1/data`. `MolphaDataClient` (`@molpha/sdk/data`, no Anchor needed) reads the catalog, derives a template's source and reads its signed value. It re-hashes every source the gateway returns, and holds a signed value to that source and the quorum asked for:
+
+```ts
+import { MolphaDataClient } from "@molpha/sdk/data";
+
+declare const sessionToken: string; // from POST /v1/session
+
+const data = new MolphaDataClient(); // the build's gateway, https://gateway.molpha.io
+
+const request = {
+  template: "token.supply",
+  params: { chain: "ethereum", token: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48" },
+};
+const derived = await data.derive(request); // source and sourceId, re-hashed; nothing signed
+const run = await data.dryRun(request); // runs once on a node: status only, never the value
+
+// The template's signed value route, paid with a sign-in session or x402.
+const { attestation } = await data.readSigned(request, { bearer: sessionToken });
+```
+
+`readSigned` takes a session (`{ bearer }`) or an x402 payment (`{ payment }`); `{ x402: true }` fails with a `MolphaDataError` whose `detail.paymentRequired` is the quote. It does not take RequestAuth. To sign a template with RequestAuth, or to sign a raw source, run the derived source like any other:
 
 ```ts
 import { MolphaSDK, parseSource } from "@molpha/sdk";
@@ -157,9 +177,20 @@ if (source.idHex !== derived.sourceId) throw new Error("sourceId mismatch");
 const result = await sdk.gateway.requestSignedData({ source, signaturesRequired: 3 });
 ```
 
-<Warning>
-`@molpha/sdk/data` (`MolphaDataClient`) was written for a standalone Molpha Data service at `https://data.molpha.io` (`MOLPHA_DATA_URL`), which is not deployed. It does not call the gateway's `/v1/data` routes. Its offline helpers (`checkEnvelope`, `toAttestation`, `decodePayload`, `requestAuthDigest`) are listed in the [reference](/sdk/reference#molpha-data-client).
-</Warning>
+`derived.parsed` from `MolphaDataClient.derive` is the same parsed source, so you can pass it as `source` directly.
+
+## Upgrading from 0.3
+
+`0.4.0` changes only `@molpha/sdk/data`. In `0.3.0`, `MolphaDataClient` called a standalone service at `https://data.molpha.io` that was never deployed, so every call failed. It now calls the gateway:
+
+| Area | `0.3.0` | `0.4.0` |
+|---|---|---|
+| Base URL | `MOLPHA_DATA_URL` = `https://data.molpha.io` | `MOLPHA_DATA_URL` = the build's gateway; `chains`, `catalog`, `template` and `derive` use `/v1/data/chains`, `/v1/data/catalog`, `/v1/data/catalog/{id}` and `/v1/data/derive` |
+| New | | `dryRun(request)`, `templateValuePath(template)`, `DerivedSource.layout` and `parsed`, `DEFAULT_DATA_SIGNATURES` |
+| `readSigned` | Took RequestAuth among other auth | Runs the template's own route (`GET /v1/data/<id>`) with `{ bearer }`, `{ payment }` or `{ x402: true }`; returns `{ derived, attestation, paymentReceipt? }` |
+| Removed | `read`, `batch`, `snapshot`, `verify`, `checkEnvelope`, `toAttestation`, the `apiKey` option, and the `Envelope`, `BatchResult`, `SnapshotRead`, `VerifyResult` types | The gateway serves signed values only, so there is nothing to replace them with |
+
+Nothing else changed: the defaults, addresses and every other export are the same as in `0.3.0`.
 
 ## Upgrading from 0.2
 

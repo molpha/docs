@@ -57,6 +57,22 @@ Arbitrum Sepolia, Base Sepolia, Avalanche Fuji and BNB Chain testnet; Starknet v
 `0x0134f5bf69aac953b62b3589f87f771c723f310c3c367af7cf1c86b048b764b4` on Sepolia. See
 [Deployments](/verifiers/deployments).
 
+### Updates, December 2026
+
+Same deployment and addresses; nothing to repoint.
+
+- **Faster failures.** A round now fails as soon as too few nodes can still sign: when a node's fetch fails, the
+  gateway answers HTTP 503 within milliseconds instead of waiting out the 30-second aggregate timeout.
+- **`@molpha/mcp` 0.3.0.** Verifier arguments default `maxAge` to 3600 seconds instead of `0`, so calldata from
+  `execute_subscription_round`, `execute_x402_round`, `execute_data_round` and `build_verifier_calldata` rejects an
+  attestation older than an hour (`STALE`). Pass `maxAge: 0` to turn the check off. On the hosted server,
+  `analyze_source` no longer fails on a source with analysis warnings. See [MCP tools](/mcp/tools).
+- **`@molpha/sdk` 0.4.0.** `MolphaDataClient` (`@molpha/sdk/data`) now calls the gateway's `/v1/data` routes,
+  with `derive`, a new `dryRun`, and `readSigned` for a template's signed value. `read`, `batch`, `snapshot`,
+  `verify`, `checkEnvelope`, `toAttestation` and `apiKey` are removed. Nothing else changed. See
+  [Upgrading from 0.3](/sdk/overview#upgrading-from-0-3).
+- **Epoch keeper.** Epochs are swept, finalized and credited on a schedule.
+
 ## Chivchyn (A3)
 
 **Protocol**
