@@ -80,7 +80,7 @@ To sign a template:
 Signed values are signed by testnet nodes that read mainnet chains.
 
 <Note>
-The data tools call a standalone Molpha Data service at `MOLPHA_DATA_URL` (default `https://data.molpha.io`), which is not deployed. Until it is, the read tools and `execute_data_round` fail, and `list_data_templates` without a `chain` filter answers from its snapshot. The gateway serves the templates under `/v1/data` with a different API: to sign a template now, fetch its source from `GET /v1/data/<template>/source` (see [Molpha Data](/data/overview)), check it with `derive_source_id`, and pass it to a round tool.
+The data tools call the gateway's Molpha Data routes at `MOLPHA_DATA_URL`, by default the first `GATEWAY_ENDPOINTS` entry followed by `/v1/data` (see [Molpha Data](/data/overview)): `list_data_templates` reads `/catalog`, the read tools `/derive` and `/dry-run`. `execute_data_round` then runs the derived source through a round tool. MCP 0.2.x defaulted to `https://data.molpha.io`, a service that was never deployed: upgrade to 0.3.0 or later.
 </Note>
 
 ## Round tools
@@ -167,5 +167,5 @@ Describe provider values as attested provider quotes: Molpha attests what the en
 | `submitter_required` | A hosted read needs a wallet address | Pass `submitter` or `payer` |
 | `missing_config`, `invalid_config` | Server configuration is incomplete or invalid | Run `npx -y @molpha/mcp@0.3.0 doctor` |
 | `invalid_data_request` | Molpha Data refused a template's parameters (`details.serviceCode`) | Check them with `list_data_templates` |
-| `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again; set `MOLPHA_DATA_API_KEY` for the keyed tier |
+| `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again |
 | `internal_error` | Any other failure, such as a network error | Read state before retrying a write |

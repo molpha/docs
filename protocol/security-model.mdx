@@ -53,8 +53,8 @@ Callers cannot choose the round timestamp, so they cannot pick the committee. Th
 
 ### Protocol authority
 
-- Registers nodes and provider signers: on Solana it co-signs every `register_node` with the node owner or provider authority. The node set is permissioned; nodes are run by independent operators. It cannot rotate a member's key: `rotate_node_key` needs the member and its current key.
-- Can deactivate nodes, reinstate frozen nodes early and set the redundancy buffer (`update_registry_policy`).
+- Registers nodes and provider signers: on Solana it co-signs every `register_node` with the node owner or provider authority. The node set is permissioned. Today Molpha runs all five nodes of each deployment; independent operators are planned before mainnet. It cannot rotate a member's key: `rotate_node_key` needs the member and its current key.
+- Cannot remove a node: a node leaves only by its owner's `deactivate_node` or by slashing evidence. It can reinstate a frozen node before its freeze window ends and set the redundancy buffer (`update_registry_policy`).
 - Registers and deactivates gateways (`register_gateway`, `deactivate_gateway`).
 - Withdraws the protocol reserve (fees and slashing proceeds), never epoch pools, credited rewards or node deposits.
 
