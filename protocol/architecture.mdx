@@ -10,7 +10,7 @@ This page maps Molpha's components, follows one round through them, and lists th
 ```mermaid
 flowchart LR
     Client["SDK · MCP · web app · your backend"] -->|"round request"| GW["Gateway<br/>(Molpha)"]
-    GW -->|"dispatch to the committee"| Nodes["Node network<br/>(independent operators)"]
+    GW -->|"dispatch to the committee"| Nodes["Node network<br/>(permissioned)"]
     Signer["Provider signer<br/>(optional)"] -.->|"dials in"| GW
     Nodes -->|"fetch / read"| API["Data sources<br/>(HTTP APIs · chain state)"]
     Nodes -->|"aggregate signature"| GW
@@ -24,7 +24,7 @@ flowchart LR
 
 | Component | Operated by | Role |
 | --- | --- | --- |
-| Node network | Independent node operators, registered by the protocol authority | Read the source's inputs (HTTP APIs, and EVM, Starknet and Solana state through their own RPC providers). The nodes of each round's committee each fetch the data and contribute a partial signature with their secp256k1 keys. See [Chain data sources](/concepts/chains) |
+| Node network | Operators registered by the protocol authority. Today Molpha runs all five nodes of each deployment | Read the source's inputs (HTTP APIs, and EVM, Starknet and Solana state through their own RPC providers). The nodes of each round's committee each fetch the data and contribute a partial signature with their secp256k1 keys. See [Chain data sources](/concepts/chains) |
 | Gateway | Molpha | Admits requests, checks authorization, payment and quota, stamps the round timestamp, dispatches the round to its committee, returns the `Attestation`, submits sampled rounds as epoch tickets and pushes round records to the archive. See [Gateway API](/gateways/overview) |
 | Provider signers | Data providers, registered by the protocol authority | Optional. A provider's own key co-signs a round of a source that names it. The signer dials the gateway over a websocket; nothing dials a signer. None is registered on the current deployment |
 | Solana program | On-chain | Versioned registry of nodes and provider signers, node deposits and punishments, gateways, plans and subscriptions, epoch rewards, and `Feed` accounts written by permissionless `submit_attestation`. See [Solana program](/protocol/solana-program) |
